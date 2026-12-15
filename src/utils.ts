@@ -4,15 +4,18 @@
  */
 
 import {
+  type BarCadence,
   type BarSourceMode,
   type HistoryView,
   type PluginSettings,
   type ResolvedBarOptions,
   type TimeRange,
   isAnimationMode,
+  isBarCadence,
   isBarSourceMode,
   isHistoryView,
   isTimeRange,
+  isValidCssColor,
 } from './types';
 
 /**
@@ -92,7 +95,9 @@ export function applyLegendTemplate(
   legend: string,
   current: number,
   total: number,
-  terms: { progressTerm: string; totalTerm: string }
+  terms: { progressTerm: string; totalTerm: string },
+  /** Completion percent override (inverted goals count up toward 100). */
+  percentOverride?: number
 ): string {
   return legend
     .split(`{${terms.progressTerm}}`)
@@ -100,7 +105,7 @@ export function applyLegendTemplate(
     .split(`{${terms.totalTerm}}`)
     .join(`${total}`)
     .split('{percent}')
-    .join(`${Math.round(percentOf(current, total))}`);
+    .join(`${Math.round(percentOverride ?? percentOf(current, total))}`);
 }
 
 /**
@@ -166,54 +171,9 @@ export function fallbackIdForSource(source: string): string {
   return `bar-${hash.toString(36)}`;
 }
 
-/**
- * Pure CSS-color sanity check for code-block values (no DOM available in
- * this layer): hex, rgb()/rgba()/hsl()/hsla() functional notation, or a
- * known CSS named color. Previously `color: notacolor` silently
- * rendered a transparent fill with no warning.
- */
-const NAMED_CSS_COLORS: ReadonlySet<string> = new Set([
-  'black',
-  'silver',
-  'gray',
-  'grey',
-  'white',
-  'maroon',
-  'red',
-  'purple',
-  'fuchsia',
-  'green',
-  'lime',
-  'olive',
-  'yellow',
-  'navy',
-  'blue',
-  'teal',
-  'aqua',
-  'orange',
-  'pink',
-  'brown',
-  'cyan',
-  'magenta',
-  'gold',
-  'violet',
-  'indigo',
-  'transparent',
-  'currentcolor',
-  'inherit',
-  'initial',
-  'unset',
-  'revert',
-  'revert-layer',
-]);
-
-export function isValidCssColor(value: string): boolean {
-  const v = value.trim().toLowerCase();
-  if (v === '') return false;
-  if (NAMED_CSS_COLORS.has(v)) return true;
-  if (/^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/.test(v)) return true;
-  return /^(?:rgb|rgba|hsl|hsla)\((?:[^()]|\([^()]*\))*\)$/.test(v);
-}
+// isValidCssColor lives in types.ts (shared with settings
+// normalization) and is re-exported here for existing importers.
+export { isValidCssColor } from './types';
 
 /**
  * Resolve raw code-block options against plugin settings.
@@ -222,6 +182,38 @@ export function isValidCssColor(value: string): boolean {
  * @param settings current global plugin settings (used as fallbacks)
  * @param generateId injected so tests can be deterministic
  */
+/** Levenshtein distance (small inputs: option names only). */
+export function editDistance(a: string, b: string): number {
+  const rows = a.length + 1;
+  const cols = b.length + 1;
+  const dp: number[] = Array.from({ length: cols }, (_, j) => j);
+  for (let i = 1; i < rows; i++) {
+    let prev = dp[0] ?? 0;
+    dp[0] = i;
+    for (let j = 1; j < cols; j++) {
+      const current = dp[j] ?? 0;
+      const substitution = prev + (a[i - 1] === b[j - 1] ? 0 : 1);
+      dp[j] = Math.min((dp[j] ?? 0) + 1, (dp[j - 1] ?? 0) + 1, substitution);
+      prev = current;
+    }
+  }
+  return dp[cols - 1] ?? 0;
+}
+
+/** Closest known option key within edit distance 2 (typo suggestions). */
+function closestKnownKey(key: string): string | undefined {
+  let best: string | undefined;
+  let bestDistance = 3; // accept <= 2
+  for (const known of KNOWN_OPTION_KEYS) {
+    const d = editDistance(key.toLowerCase(), known);
+    if (d < bestDistance) {
+      bestDistance = d;
+      best = known;
+    }
+  }
+  return best;
+}
+
 const KNOWN_OPTION_KEYS: ReadonlySet<string> = new Set([
   'name',
   'initialProgress',
@@ -247,6 +239,12 @@ const KNOWN_OPTION_KEYS: ReadonlySet<string> = new Set([
   'historyView',
   'colorDark',
   'backgroundColorDark',
+  'cadence',
+  'invert',
+  'targetNote',
+  'writeTo',
+  'doneChars',
+  'valueMap',
 ]);
 
 export function resolveBarOptions(
@@ -259,7 +257,12 @@ export function resolveBarOptions(
 
   for (const key of Object.keys(raw)) {
     if (!KNOWN_OPTION_KEYS.has(key)) {
-      warnings.push(`unknown option "${key}"`);
+      const suggestion = closestKnownKey(key);
+      warnings.push(
+        suggestion === undefined
+          ? `unknown option "${key}"`
+          : `unknown option "${key}" (did you mean "${suggestion}"?)`
+      );
     }
   }
 
@@ -323,6 +326,47 @@ export function resolveBarOptions(
     return rawValue;
   };
 
+  // Dark pairs: empty means "reuse the light color" — an invalid
+  // non-empty value warns and falls back to that same meaning (M3).
+  const darkColorOr = (key: string): string => {
+    const rawValue = raw[key];
+    if (rawValue === undefined || rawValue === '') {
+      return '';
+    }
+    if (!isValidCssColor(rawValue)) {
+      warnings.push(`invalid ${key} "${rawValue}"`);
+      return '';
+    }
+    return rawValue;
+  };
+
+  const lengthOr = (key: string, fallback: string): string => {
+    const rawValue = raw[key];
+    if (rawValue === undefined) {
+      return fallback;
+    }
+    if (
+      !/^\d+(?:\.\d+)?(?:px|em|rem|%|vw|vh)$/i.test(rawValue) &&
+      rawValue !== 'auto'
+    ) {
+      warnings.push(`invalid ${key} "${rawValue}"`);
+      return fallback;
+    }
+    return rawValue;
+  };
+
+  const durationOr = (key: string, fallback: string): string => {
+    const rawValue = raw[key];
+    if (rawValue === undefined) {
+      return fallback;
+    }
+    if (!/^\d+(?:\.\d+)?(?:ms|s)$/.test(rawValue)) {
+      warnings.push(`invalid ${key} "${rawValue}"`);
+      return fallback;
+    }
+    return rawValue;
+  };
+
   // --- SOTA semantics: source mode, pace window, history -----------------
   const enumOr = <T extends string>(
     key: string,
@@ -359,6 +403,7 @@ export function resolveBarOptions(
     isHistoryView,
     settings.historyView
   );
+  const cadence: BarCadence = enumOr('cadence', isBarCadence, 'daily');
 
   const graceRaw = raw['graceDays'];
   const graceParsed =
@@ -391,13 +436,15 @@ export function resolveBarOptions(
     color: colorOr('color', settings.barColor),
     backgroundColor: colorOr('backgroundColor', settings.backgroundColor),
     increment,
-    width: raw['width'] ?? '100%',
-    height: raw['height'] ?? '30px',
+    width: lengthOr('width', '100%'),
+    height: lengthOr('height', '30px'),
     legend,
     animation: parsedAnimation ?? settings.animation,
-    transitionDuration:
-      raw['transitionDuration'] ?? settings.transitionDuration,
-    legendFontSize: raw['legendFontSize'] ?? settings.legendFontSize,
+    transitionDuration: durationOr(
+      'transitionDuration',
+      settings.transitionDuration
+    ),
+    legendFontSize: lengthOr('legendFontSize', settings.legendFontSize),
     name: resolvedName,
     sourceMode,
     timeRange,
@@ -409,8 +456,14 @@ export function resolveBarOptions(
     deadline: dateOr('deadline'),
     graceDays,
     historyView,
-    colorDark: raw['colorDark'] ?? '',
-    backgroundColorDark: raw['backgroundColorDark'] ?? '',
+    colorDark: darkColorOr('colorDark'),
+    backgroundColorDark: darkColorOr('backgroundColorDark'),
+    cadence,
+    invert: raw['invert'] === 'true',
+    targetNote: raw['targetNote'] ?? '',
+    writeProgressTo: raw['writeTo'] ?? '',
+    doneChars: raw['doneChars'] ?? 'xX',
+    valueMapRaw: raw['valueMap'] ?? '',
     warnings,
   };
 }
@@ -442,14 +495,22 @@ export function timeFraction(
   customEnd = ''
 ): number {
   const clamp01 = (n: number): number => Math.min(1, Math.max(0, n));
-  const dayMs = 24 * 60 * 60 * 1000;
   switch (range) {
-    case 'day':
-      return clamp01((now.getTime() - localStartOfDay(now).getTime()) / dayMs);
+    case 'day': {
+      // Actual local day length (23/25h on DST transitions), not 24h.
+      const start = localStartOfDay(now);
+      const end = addDays(start, 1);
+      return clamp01(
+        (now.getTime() - start.getTime()) / (end.getTime() - start.getTime())
+      );
+    }
     case 'week': {
       const mondayOffset = (now.getDay() + 6) % 7; // Monday = 0
       const start = addDays(localStartOfDay(now), -mondayOffset);
-      return clamp01((now.getTime() - start.getTime()) / (7 * dayMs));
+      const end = addDays(start, 7);
+      return clamp01(
+        (now.getTime() - start.getTime()) / (end.getTime() - start.getTime())
+      );
     }
     case 'month': {
       const start = new Date(now.getFullYear(), now.getMonth(), 1);
@@ -481,13 +542,16 @@ export function timeFraction(
  */
 export function countTasks(
   content: string,
-  filter = ''
+  filter = '',
+  /** Characters (besides space) counting as done; default x/X. */
+  doneChars = 'xX'
 ): { done: number; total: number } {
   const needle = filter.trim().toLowerCase();
+  const doneSet = new Set(doneChars.split(''));
   let done = 0;
   let total = 0;
   for (const line of content.split('\n')) {
-    const match = /^\s*[-*+] \[([ xX])\]/.exec(line);
+    const match = /^\s*[-*+] \[(.)\]/.exec(line);
     if (match === null) {
       continue;
     }
@@ -495,7 +559,7 @@ export function countTasks(
       continue;
     }
     total += 1;
-    if (match[1] !== ' ') {
+    if (match[1] !== undefined && match[1] !== ' ' && doneSet.has(match[1])) {
       done += 1;
     }
   }
@@ -537,7 +601,9 @@ export function recordHistoryValue(
 export function streakWithGrace(
   history: Record<string, number>,
   todayISOValue: string,
-  graceDays: number
+  graceDays: number,
+  /** Day step between keys (1 daily, 7 weekly cadence). */
+  stepDays = 1
 ): number {
   const [y, m, d] = todayISOValue.split('-').map(Number);
   if (y === undefined || m === undefined || d === undefined) {
@@ -546,14 +612,17 @@ export function streakWithGrace(
   let cursor = new Date(y, m - 1, d);
   let streak = 0;
   let misses = 0;
-  for (let i = 0; i < MAX_HISTORY_DAYS; i++) {
+  const limit = Math.floor(MAX_HISTORY_DAYS / stepDays);
+  for (let i = 0; i < limit; i++) {
     const key = todayISO(cursor);
     const value = history[key];
-    if (value !== undefined && value > 0) {
+    if (value === -1) {
+      // Paused day: neither counts nor consumes grace.
+    } else if (value !== undefined && value > 0) {
       streak += 1;
     } else if (i === 0) {
       // Today not recorded yet: the streak may still end yesterday.
-      cursor = addDays(cursor, -1);
+      cursor = addDays(cursor, -stepDays);
       continue;
     } else if (streak > 0) {
       misses += 1;
@@ -563,7 +632,7 @@ export function streakWithGrace(
     } else {
       break;
     }
-    cursor = addDays(cursor, -1);
+    cursor = addDays(cursor, -stepDays);
   }
   return streak;
 }
@@ -671,4 +740,175 @@ export function buildBarBlock(options: {
     '',
   ];
   return lines.join('\n');
+}
+
+/** Monday ISO key of the week containing `dateISO` (weekly cadence). */
+export function weekKeyOf(dateISO: string): string {
+  const [y, m, d] = dateISO.split('-').map(Number);
+  if (y === undefined || m === undefined || d === undefined) {
+    return dateISO;
+  }
+  const date = new Date(y, m - 1, d);
+  const mondayOffset = (date.getDay() + 6) % 7;
+  return todayISO(addDays(date, -mondayOffset));
+}
+
+/** Mean of recorded (>=0) values in the `windowDays` ending at offset. */
+function windowMean(
+  history: Record<string, number>,
+  endOffset: number,
+  windowDays: number,
+  todayISOValue: string
+): number | undefined {
+  const [y, m, d] = todayISOValue.split('-').map(Number);
+  if (y === undefined || m === undefined || d === undefined) {
+    return undefined;
+  }
+  const base = new Date(y, m - 1, d);
+  let sum = 0;
+  let count = 0;
+  for (let i = 0; i < windowDays; i++) {
+    const value = history[todayISO(addDays(base, -(endOffset + i)))];
+    if (value !== undefined && value >= 0) {
+      sum += value;
+      count += 1;
+    }
+  }
+  return count === 0 ? undefined : sum / count;
+}
+
+/**
+ * Momentum in percentage points: mean of the last `windowDays` vs the
+ * previous window, as a share of `total` (e.g. +5 means gaining).
+ */
+export function trendDelta(
+  history: Record<string, number>,
+  todayISOValue: string,
+  windowDays: number,
+  total: number
+): number {
+  if (total <= 0 || windowDays <= 0) {
+    return 0;
+  }
+  const current = windowMean(history, 0, windowDays, todayISOValue);
+  const previous = windowMean(history, windowDays, windowDays, todayISOValue);
+  if (current === undefined || previous === undefined) {
+    return 0;
+  }
+  return Math.round(((current - previous) / total) * 100);
+}
+
+/**
+ * Projected completion date from the recent daily gain rate
+ * (last 14 recorded days), or '' when no positive rate is measurable.
+ */
+export function projectedEtaDate(
+  history: Record<string, number>,
+  todayISOValue: string,
+  current: number,
+  total: number
+): string {
+  if (current >= total) {
+    return todayISOValue;
+  }
+  const [y, m, d] = todayISOValue.split('-').map(Number);
+  if (y === undefined || m === undefined || d === undefined) {
+    return '';
+  }
+  const base = new Date(y, m - 1, d);
+  const days: { date: Date; value: number }[] = [];
+  for (let i = 13; i >= 0; i--) {
+    const date = addDays(base, -i);
+    const value = history[todayISO(date)];
+    if (value !== undefined && value >= 0) {
+      days.push({ date, value });
+    }
+  }
+  if (days.length < 2) {
+    return '';
+  }
+  const first = days[0];
+  const last = days[days.length - 1];
+  if (first === undefined || last === undefined) {
+    return '';
+  }
+  const spanDays =
+    (last.date.getTime() - first.date.getTime()) / (24 * 60 * 60 * 1000);
+  if (spanDays <= 0) {
+    return '';
+  }
+  const rate = (last.value - first.value) / spanDays;
+  if (rate <= 0) {
+    return '';
+  }
+  const daysNeeded = Math.ceil((total - current) / rate);
+  return todayISO(addDays(base, daysNeeded));
+}
+
+/** Amount still needed per day to reach `total` by `deadline` ('' if none). */
+export function dailyNeeded(
+  current: number,
+  total: number,
+  deadline: string,
+  todayISOValue: string
+): string {
+  const end = Date.parse(`${deadline}T00:00:00`);
+  const start = Date.parse(`${todayISOValue}T00:00:00`);
+  if (!Number.isFinite(end) || !Number.isFinite(start)) {
+    return '';
+  }
+  const daysLeft = Math.ceil((end - start) / (24 * 60 * 60 * 1000));
+  if (daysLeft <= 0 || current >= total) {
+    return '';
+  }
+  return `${Math.ceil((total - current) / daysLeft)}`;
+}
+
+/** Parse `valueMap: ⭐=1,ok=2,great=3` into a lookup map. */
+export function parseValueMap(raw: string): Map<string, number> {
+  const map = new Map<string, number>();
+  for (const part of raw.split(',')) {
+    const eq = part.lastIndexOf('=');
+    if (eq <= 0) {
+      continue;
+    }
+    const key = part.slice(0, eq).trim();
+    const value = Number.parseFloat(part.slice(eq + 1).trim());
+    if (key !== '' && Number.isFinite(value)) {
+      map.set(key, value);
+    }
+  }
+  return map;
+}
+
+/** Parsed one-sentence log: "Water +250", "Water = 500", "Water done". */
+export interface SentenceLog {
+  name: string;
+  kind: 'add' | 'set' | 'done';
+  amount: number;
+}
+
+export function parseSentenceLog(text: string): SentenceLog | null {
+  const trimmed = text.trim();
+  const add = /^(.+?)\s*\+\s*(\d+(?:\.\d+)?)$/.exec(trimmed);
+  if (add?.[1] !== undefined && add[2] !== undefined) {
+    return {
+      name: add[1].trim(),
+      kind: 'add',
+      amount: Number.parseFloat(add[2]),
+    };
+  }
+  const set = /^(.+?)\s*=\s*(\d+(?:\.\d+)?)$/.exec(trimmed);
+  if (set?.[1] !== undefined && set[2] !== undefined) {
+    return {
+      name: set[1].trim(),
+      kind: 'set',
+      amount: Number.parseFloat(set[2]),
+    };
+  }
+  const done = /^(.+?)\s+done$/i.exec(trimmed);
+  if (done?.[1] !== undefined) {
+    return { name: done[1].trim(), kind: 'done', amount: 0 };
+  }
+  return null;
 }

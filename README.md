@@ -78,7 +78,12 @@ Track goals directly where you take notes: this plugin renders every `` ```progr
 | History, streaks, backfill | Up to 366 recorded days per bar; heatmap/chart views, `{streak}` with grace days, click any history day to backfill it |
 | Pace tracking | `startDate`/`deadline` window draws an expected-progress marker and `{pace}` legend term |
 | Group blocks | ```` ```progress-bars ```` renders several titled bars in one container, optionally sorted |
-| Dark-theme pairs | `colorDark` / `backgroundColorDark` overrides follow your system theme |
+| Dark-theme pairs | `colorDark` / `backgroundColorDark` overrides follow your Obsidian/system theme |
+| Weekly & inverted goals | `cadence: weekly` keys history by Monday; `invert: true` counts down an at-most goal (remaining → percent complete) |
+| Cross-note bars | `targetNote:` derives from another note; `writeTo:` mirrors manual changes into its frontmatter |
+| Gear adjust + drag | ⚙ button (steppers, exact value, any-date backfill, paused days); drag across the track to scrub; status bar shows today's overall % |
+| Sentence logging | Command palette: type `Water +250`, `Water = 500`, or `Water done` |
+| Agent surface (MCP) | Dependency-free stdio MCP server (`scripts/mcp-server.mjs`): list/log/export only — no delete tool exists |
 | Markdown export | **Export progress history** command writes a streak table for every bar into your vault |
 | Zero runtime dependencies | Single `main.js` + `styles.css`, built with esbuild, wave texture embedded |
 
@@ -190,6 +195,12 @@ Every key is optional except when noted; missing values fall back to Settings de
 | `graceDays` | Settings grace | Missed days tolerated inside a `{streak}` |
 | `historyView` | Settings view | `none`, `heatmap`, or `chart` under the bar |
 | `colorDark` / `backgroundColorDark` | *(same as light)* | Dark-theme color overrides |
+| `cadence` | `daily` | `weekly` keys persistence/history by Monday instead of day |
+| `invert` | `false` | At-most goal: percent counts completion down from `total` |
+| `targetNote` | *(this note)* | Note that `source: tasks/property` reads from (cross-note) |
+| `writeTo` | *(none)* | Frontmatter key in the target note updated on every manual change |
+| `doneChars` | `xX` | Checkbox characters counting as done for `source: tasks` |
+| `valueMap` | *(none)* | Value mapping for property bars, e.g. `valueMap: low=1,ok=2,great=3` |
 
 ### Gestures and accessibility
 
@@ -200,7 +211,9 @@ Every key is optional except when noted; missing values fall back to Settings de
 | `ArrowRight` / `ArrowUp` · `ArrowLeft` / `ArrowDown` | `±increment` |
 | `Enter` / `Space` when focused | `+increment` |
 | `End` when focused | Jump to `total` |
-| Click a history day (heatmap/chart) | Backfill modal for that date; saving updates history (and today's bar when the date is today) |
+| Drag across the track | Scrub the value by position (manual bars; the trailing click is eaten) |
+| ⚙ gear button on the bar | Adjust modal: ±step buttons, exact value, any-date backfill, paused days, reset |
+| Click a history day (heatmap/chart) | History cells are display-only — use the gear modal to backfill a date |
 
 The bar is a focusable slider: `Tab` reaches it, focus is visible, `aria-valuenow/min/max/valuetext` stay in sync, the accessible name is the rendered legend, and legend changes are announced (`aria-live`). All animation is dropped when your system requests reduced motion. Reset gestures honour the **Enable Reset on Right Click** setting (right-click, long-press, and Home together).
 
@@ -251,7 +264,7 @@ Every value change is recorded per local day (bar clicks, keyboard steps, resets
 
 ### Pace
 
-With `startDate` and `deadline`, a marker on the track shows where progress should be today, and `{pace}` renders as `ahead by N%`, `behind by N%`, or `on pace`:
+With `startDate` and `deadline`, a marker on the track shows where progress should be today, and `{pace}` renders as `ahead by N%`, `behind by N%`, or `on pace`. Related legend terms: `{perDay}` (amount still needed per day to finish by the deadline), `{eta}` (projected completion date from your recent daily gain rate), `{trend7}` / `{trend30}` (momentum vs the previous window, in percentage points), and `{perfect}` (`perfect day` when every bar in the note is at 100 %):
 
 ```progress-bar
 name: Thesis
@@ -280,9 +293,33 @@ initialProgress: 2
 legend: Docs {current_progress}/{total}
 ````
 
+### Weekly, inverted, and cross-note bars
+
+`cadence: weekly` accumulates one value per week (keyed by Monday): clicks add into the current week, `{streak}` counts consecutive active weeks. `invert: true` flips an at-most goal (e.g. cigarettes left): the fill and `{percent}` show completion, clicks count the value down, and reset returns to `total`. `targetNote: Other.md` points a tasks/property bar at another note, and `writeTo: energy` mirrors every manual change into that note's frontmatter (`energy: 5`) — so a dashboard note can track a habits note, or a habits note can publish into a dashboard.
+
+### Sentence logging and agents
+
+The **Log progress by sentence** command takes one line — `Water +250`, `Water = 500`, `Water done` — resolves the bar by name, and records through the same bounded path as clicks (ambiguous names are refused, never guessed). The same surface exists for external agents as a dependency-free MCP server:
+
+```bash
+PB_PLUGIN_DIR=/path/to/<vault>/.obsidian/plugins/interactive-progress-bar-plugin bun run mcp
+```
+
+Tools: `list_bars`, `log_progress` (add/set/done for today), `export_history`. There is deliberately **no delete tool**: an agent connected here can log values but can never erase a bar or its history. The server is a local stdio process you start yourself — no network listener, no OAuth surface to protect.
+
 ### Export
 
-**Export progress history (Markdown)** (command palette) writes `Progress History Export.md` at your vault root: every bar with today's value, its current streak, and the last seven days. Read-only — like every command in this plugin, nothing deletes bars or history; writes are limited to inserting bars and recording values.
+**Export progress history (Markdown)** (command palette) writes `Progress History Export.md` **and** `Progress History Export.html` (self-contained, print-ready) at your vault root: every bar with today's value, its streak, the last seven days, a perfect-day verdict, and a year summary (active days, best day, best streak per bar). Read-only — like every command in this plugin, nothing deletes bars or history; writes are limited to inserting bars and recording values.
+
+### Recipes: Bases and Dataview
+
+No Dataview required — but if you keep a Bases table of projects, a guarded numeric percent keeps column averages honest (an unguarded `done/total` at `total = 0` yields NaN and poisons the Average):
+
+```text
+if(total > 0, min(done / total * 100, 100).round(), null)
+```
+
+Pair it with a text bar formula for display and keep the numeric one for sorting/filtering. Dataview users can read the same frontmatter properties this plugin writes via `writeTo`.
 
 <a id="architecture"></a>
 
@@ -299,6 +336,8 @@ src/
 ├── progress-bar.ts  # Slider rendering + pointer/keyboard/touch interactions
 ├── settings.ts      # Settings tab with validated inputs + inline docs
 ├── insert-modal.ts  # Guided insert form (preview + bounded write)
+├── sentence-modal.ts # One-sentence log input
+scripts/mcp-server.mjs # Bounded stdio MCP server (list/log/export, no delete)
 ├── styles/wave.css  # Wave keyframes, focus ring, warning style
 └── testing/         # Obsidian runtime stub for Vitest
 ```
@@ -323,7 +362,8 @@ Generated files (`main.js`, `styles.css`) are build outputs — edit `src/**` an
 
 ## ⚠️ Known Limitations
 
-- **Derived bars are read-only projections.** `source: time/tasks/property` bars compute their value live and ignore clicks and resets; edit the source (note checkboxes, frontmatter, or the date) to change them. Manual bars are the writable ones.
+- **Derived bars are read-only projections.** `source: time/tasks/property` bars compute their value live and ignore clicks and resets; edit the source (note checkboxes, frontmatter, or the date) to change them. Manual bars are the writable ones. Backfilling past days still works on derived bars; today does not (it would be overwritten by the next live computation, so the gear modal refuses it with an explanation).
+- **The MCP server is a local stdio process you launch yourself** against a vault path you pass it. There is no network listener and no account/OAuth layer — trust is the local machine boundary, and its tools cannot delete anything.
 - **Unnamed bars** re-key when their legend/total/increment changes (see [Daily persistence](#daily-persistence)). Name your bars.
 - **Legacy parser splits on commas**, so functional colors like `rgb(1, 2, 3)` cannot be written inside a block — use hex or named colors there.
 - **Custom colors are your responsibility**: Settings validate CSS syntax, not contrast against your theme.

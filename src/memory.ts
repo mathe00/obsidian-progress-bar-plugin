@@ -60,12 +60,25 @@ export function toMemoryEntry(value: unknown): MemoryEntry | undefined {
       /^\d{4}-\d{2}-\d{2}$/.test(day) &&
       typeof value === 'number' &&
       Number.isFinite(value) &&
-      value >= 0
+      (value >= 0 || value === -1) // -1 = explicitly paused day
     ) {
       history[day] = value;
     }
   }
-  return { date, progress, history };
+  const entry: MemoryEntry = { date, progress, history };
+  const grace = fields.get('graceDays');
+  if (typeof grace === 'number' && Number.isFinite(grace) && grace >= 0) {
+    entry.graceDays = Math.floor(grace);
+  }
+  const total = fields.get('total');
+  if (typeof total === 'number' && Number.isFinite(total) && total > 0) {
+    entry.total = total;
+  }
+  const cadence = fields.get('cadence');
+  if (cadence === 'weekly' || cadence === 'daily') {
+    entry.cadence = cadence;
+  }
+  return entry;
 }
 
 /**
@@ -93,10 +106,28 @@ export function parseMemoryData(content: string): MemoryData {
 
 /** Read/write access to the per-day progress memory. */
 export class ProgressMemoryStore {
+  /**
+   * Write serialization queue. Every read-modify-write cycle runs
+   * inside this chain: without it, concurrent bars (derived bars
+   * snapshot on every render, clicks fire-and-forget) interleaved
+   * load→save cycles and silently dropped each other's entries
+   * (dialectic round-1 crux 1, reproduced with a delayed adapter).
+   */
+  private writeQueue: Promise<void> = Promise.resolve();
+
   constructor(
     private readonly adapter: MinimalDataAdapter,
     private readonly pluginDir: string
   ) {}
+
+  private enqueue<T>(operation: () => Promise<T>): Promise<T> {
+    const run = this.writeQueue.then(operation, operation);
+    this.writeQueue = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  }
 
   /** Load the full memory map; never throws - failures yield an empty store. */
   async load(): Promise<MemoryData> {
@@ -143,9 +174,11 @@ export class ProgressMemoryStore {
     memoryKey: string,
     update: (current: MemoryEntry | undefined) => MemoryEntry
   ): Promise<void> {
-    const data = await this.load();
-    data[memoryKey] = update(data[memoryKey]);
-    await this.save(data);
+    await this.enqueue(async () => {
+      const data = await this.load();
+      data[memoryKey] = update(data[memoryKey]);
+      await this.save(data);
+    });
   }
 
   /**
@@ -158,20 +191,34 @@ export class ProgressMemoryStore {
   async recordProgress(
     memoryKey: string,
     date: string,
-    value: number
+    value: number,
+    meta?: { graceDays?: number; total?: number; cadence?: 'daily' | 'weekly' }
   ): Promise<void> {
     await this.updateEntry(memoryKey, (current) => {
       const history = recordHistoryValue(current?.history ?? {}, date, value);
       // Backfills (past dates) touch history only: overwriting the
       // entry date/progress would make today's saved value vanish.
-      if (date === todayISO()) {
-        return { date, progress: value, history };
+      const entry: MemoryEntry =
+        date === todayISO()
+          ? { date, progress: value, history }
+          : {
+              date: current?.date ?? date,
+              progress: current?.progress ?? value,
+              history,
+            };
+      const graceDays = meta?.graceDays ?? current?.graceDays;
+      if (graceDays !== undefined) {
+        entry.graceDays = graceDays;
       }
-      return {
-        date: current?.date ?? date,
-        progress: current?.progress ?? value,
-        history,
-      };
+      const total = meta?.total ?? current?.total;
+      if (total !== undefined) {
+        entry.total = total;
+      }
+      const cadence = meta?.cadence ?? current?.cadence;
+      if (cadence !== undefined) {
+        entry.cadence = cadence;
+      }
+      return entry;
     });
   }
 
@@ -186,23 +233,25 @@ export class ProgressMemoryStore {
    * @returns the number of pruned entries
    */
   async pruneOldEntries(today: string = todayISO()): Promise<number> {
-    const data = await this.load();
-    const kept: MemoryData = {};
-    let pruned = 0;
+    return this.enqueue(async () => {
+      const data = await this.load();
+      const kept: MemoryData = {};
+      let pruned = 0;
 
-    for (const [key, entry] of Object.entries(data)) {
-      const hasHistory =
-        entry.history !== undefined && Object.keys(entry.history).length > 0;
-      if (entry.date === today || hasHistory) {
-        kept[key] = entry;
-      } else {
-        pruned += 1;
+      for (const [key, entry] of Object.entries(data)) {
+        const hasHistory =
+          entry.history !== undefined && Object.keys(entry.history).length > 0;
+        if (entry.date === today || hasHistory) {
+          kept[key] = entry;
+        } else {
+          pruned += 1;
+        }
       }
-    }
 
-    if (pruned > 0) {
-      await this.save(kept);
-    }
-    return pruned;
+      if (pruned > 0) {
+        await this.save(kept);
+      }
+      return pruned;
+    });
   }
 }

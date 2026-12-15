@@ -100,6 +100,16 @@ describe('ProgressBarSettingTab', () => {
     expect(input.getAttribute('aria-invalid')).toBe('true');
   });
 
+  it('never persists a partially numeric total like "10abc"', () => {
+    const { plugin, item, inputOf } = renderTab();
+    const input = inputOf(item('Total Value'));
+    type(input, '10abc');
+    expect(plugin.settings.total).toBe(100);
+    blur(input);
+    expect(input.value).toBe('100');
+    expect(plugin.settings.total).toBe(100);
+  });
+
   it('restores a blanked legend term on blur', () => {
     const { plugin, item, inputOf } = renderTab();
     const input = inputOf(item('Progress Term'));

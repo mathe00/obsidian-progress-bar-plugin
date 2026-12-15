@@ -61,6 +61,23 @@ describe('normalizePluginSettings', () => {
     expect(normalizePluginSettings({ graceDays: 'two' }).graceDays).toBe(0);
   });
 
+  it('rejects invalid CSS values smuggled via hand-edited data.json', () => {
+    const normalized = normalizePluginSettings({
+      barColor: 'notacolor',
+      backgroundColor: '#zzzzzz',
+      transitionDuration: 'bogus',
+      legendFontSize: 'huge',
+      progressTerm: 'a b',
+      totalTerm: '{total}',
+    });
+    expect(normalized.barColor).toBe('#4caf50');
+    expect(normalized.backgroundColor).toBe('#e0e0e0');
+    expect(normalized.transitionDuration).toBe('0.5s');
+    expect(normalized.legendFontSize).toBe('0.8em');
+    expect(normalized.progressTerm).toBe('current_progress');
+    expect(normalized.totalTerm).toBe('total');
+  });
+
   it('falls back on blank strings', () => {
     const normalized = normalizePluginSettings({
       progressTerm: '   ',

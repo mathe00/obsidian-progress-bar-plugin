@@ -16,10 +16,23 @@
   outline-offset: 2px;
 }
 
-/* Inline source warnings (unknown/invalid options). */
+/* Inline source warnings (unknown/invalid options): issue card. */
 .progress-bar-warning {
   color: var(--text-warning, #b7791f);
-  text-align: center;
+  border: 1px solid var(--background-modifier-border, #ccc);
+  border-radius: 6px;
+  padding: 6px 10px;
+  margin-top: 4px;
+  text-align: left;
+}
+
+[data-gear-button] {
+  opacity: 0.65;
+}
+
+[data-gear-button]:hover,
+[data-gear-button]:focus-visible {
+  opacity: 1;
 }
 
 /* Reduced motion: no decorative wave sweep; JS also drops transitions. */

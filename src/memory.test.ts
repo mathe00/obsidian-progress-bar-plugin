@@ -70,13 +70,14 @@ describe('toMemoryEntry', () => {
           '2026-08-25': 2,
           'not-a-date': 9,
           '2026-08-24': 'lots',
-          '2026-08-23': -1,
+          '2026-08-23': -1, // paused-day sentinel: kept on purpose
+          '2026-08-22': -5, // other negatives: dropped
         },
       })
     ).toEqual({
       date: '2026-08-26',
       progress: 3,
-      history: { '2026-08-25': 2 },
+      history: { '2026-08-25': 2, '2026-08-23': -1 },
     });
     // Legacy entries without history stay valid.
     expect(toMemoryEntry({ date: '2026-08-26', progress: 1 })).toEqual({
@@ -209,6 +210,33 @@ describe('ProgressMemoryStore', () => {
       unknown
     >;
     expect(Object.keys(saved)).toEqual(['withHistory']);
+  });
+
+  it('serializes concurrent updates so no entry is lost (dialectic race)', async () => {
+    // Delayed adapter widens the load→save window: without the
+    // store's write queue these interleavings drop entries.
+    let content: string | undefined;
+    const delay = (ms: number): Promise<void> =>
+      new Promise((resolve) => setTimeout(resolve, ms));
+    const adapter: MinimalDataAdapter = {
+      exists: () => Promise.resolve(content !== undefined),
+      read: async () => {
+        await delay(15);
+        return content ?? '';
+      },
+      write: async (_path: string, data: string) => {
+        await delay(15);
+        content = data;
+      },
+    };
+    const store = new ProgressMemoryStore(adapter, 'plugin-dir');
+    await Promise.all([
+      store.updateEntry('note-A', () => ({ date: '2026-08-26', progress: 11 })),
+      store.updateEntry('note-B', () => ({ date: '2026-08-26', progress: 22 })),
+      store.recordProgress('note-C', '2026-08-26', 33),
+    ]);
+    const saved = JSON.parse(content ?? '{}') as Record<string, unknown>;
+    expect(Object.keys(saved).sort()).toEqual(['note-A', 'note-B', 'note-C']);
   });
 
   it('pruneOldEntries does not rewrite the file when nothing changed', async () => {

@@ -78,6 +78,11 @@ function isLegendTerm(value: string): boolean {
 }
 
 function isPositiveTotal(value: string): boolean {
+  // Strict digits only: parseIntSafe("10abc") === 10 would persist 10
+  // while the field still shows "10abc" (visible ≠ persisted, M4).
+  if (!/^\d+$/.test(value.trim())) {
+    return false;
+  }
   const parsed = parseIntSafe(value);
   return parsed !== undefined && parsed > 0;
 }
@@ -326,11 +331,10 @@ export class ProgressBarSettingTab extends PluginSettingTab {
           .setPlaceholder('100')
           .setValue(`${this.plugin.settings.total}`)
           .onChange((value) => {
-            const parsed = parseIntSafe(value);
-            if (parsed === undefined || parsed <= 0) {
+            if (!isPositiveTotal(value)) {
               return; // Keep the previous valid total instead of storing NaN.
             }
-            this.plugin.settings.total = parsed;
+            this.plugin.settings.total = parseIntSafe(value) ?? 100;
             void this.persist();
           });
       });

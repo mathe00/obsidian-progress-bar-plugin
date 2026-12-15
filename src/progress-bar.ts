@@ -23,15 +23,20 @@ import {
   applyLegendTemplate,
   clampToTotal,
   countTasks,
+  dailyNeeded,
   nextProgressAfterClick,
   paceFraction,
   paceLabel,
+  parseValueMap,
   percentOf,
+  projectedEtaDate,
   recordHistoryValue,
   resolveBarOptions,
   streakWithGrace,
   timeFraction,
   todayISO,
+  trendDelta,
+  weekKeyOf,
 } from './utils';
 
 // Embedded at bundle time by esbuild's `dataurl` loader (see esbuild.config.mjs).
@@ -51,15 +56,38 @@ export interface ProgressBarHost {
   readNoteContent?(notePath: string): Promise<string>;
   /** Frontmatter value for `source: property` bars. */
   getPropertyValue?(notePath: string, key: string): Promise<unknown>;
+  /** Write a numeric frontmatter value (`writeTo` write-back). */
+  writePropertyValue?(
+    notePath: string,
+    key: string,
+    value: number
+  ): Promise<void>;
+  /** Notified after each successful persist (status-bar refresh). */
+  onProgressRecorded?(): void;
 }
 
-/** Modal asking for one backfillable day value (history cell click). */
-class BackfillModal extends Modal {
+/**
+ * Gear adjust modal: steppers, exact value, any-date backfill,
+ * paused-day marking, and reset — the single discoverable path for
+ * precise control (dialectic O4: history cells are display-only now,
+ * so this modal is the AA-sized route to every adjustment).
+ * Modal does not extend Component (no registerDomEvent in the API),
+ * so modal-internal listeners use addEventListener directly.
+ */
+class AdjustModal extends Modal {
   constructor(
     app: ConstructorParameters<typeof Modal>[0],
+    private readonly barName: string,
     private readonly initialDate: string,
     private readonly initialValue: number,
-    private readonly onSave: (date: string, value: number) => void
+    private readonly increment: number,
+    private readonly resetEnabled: boolean,
+    private readonly onSave: (
+      date: string,
+      value: number,
+      paused: boolean
+    ) => void,
+    private readonly onReset: () => void
   ) {
     super(app);
   }
@@ -67,32 +95,73 @@ class BackfillModal extends Modal {
   override onOpen(): void {
     const { contentEl } = this;
     contentEl.empty();
-    contentEl.createEl('h3', { text: 'Backfill progress' });
+    contentEl.createEl('h3', { text: `Adjust ${this.barName}` });
     const dateInput = contentEl.createEl('input', {
       type: 'date',
       value: this.initialDate,
     });
+    dateInput.setAttribute('aria-label', 'Date');
     const valueInput = contentEl.createEl('input', {
       type: 'number',
       value: String(this.initialValue),
     });
     valueInput.setAttribute('aria-label', 'Progress value for this day');
+    const stepButton = (label: string, delta: number): HTMLElement => {
+      const btn = contentEl.createEl('button', { text: label });
+      btn.setAttribute('aria-label', label);
+      btn.addEventListener('click', () => {
+        const current = Number.parseInt(valueInput.value, 10) || 0;
+        valueInput.value = String(Math.max(0, current + delta));
+      });
+      return btn;
+    };
+    stepButton(`-${this.increment}`, -this.increment);
+    stepButton(`+${this.increment}`, this.increment);
+    const pauseLabel = contentEl.createEl('label', {
+      text: ' Paused day (streak-safe)',
+    });
+    const pauseInput = contentEl.createEl('input', { type: 'checkbox' });
+    pauseInput.setAttribute('aria-label', 'Paused day');
+    pauseLabel.prepend(pauseInput);
+    const errorEl = contentEl.createEl('p', {});
+    errorEl.setAttribute('role', 'alert');
     const saveButton = contentEl.createEl('button', {
       text: 'Save',
       cls: 'mod-cta',
     });
-    // Modal does not extend Component (no registerDomEvent in the API),
-    // so modal-internal listeners use addEventListener directly.
     saveButton.addEventListener('click', () => {
       const date = dateInput.value;
       const value = Number.parseInt(valueInput.value, 10);
-      if (
-        /^\d{4}-\d{2}-\d{2}$/.test(date) &&
-        Number.isFinite(value) &&
-        value >= 0
-      ) {
-        this.onSave(date, value);
+      const paused = pauseInput.checked;
+      const fail = (message: string): void => {
+        // Stay open with visible feedback (dialectic O2): silent close
+        // on invalid input taught users their value was saved.
+        errorEl.textContent = message;
+        valueInput.setAttribute('aria-invalid', 'true');
+      };
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+        fail('Choose a valid date.');
+        return;
       }
+      if (date > todayISO()) {
+        fail('Date cannot be in the future.');
+        return;
+      }
+      if (!paused && (!Number.isFinite(value) || value < 0)) {
+        fail('Enter a progress value of 0 or more, or mark the day paused.');
+        return;
+      }
+      valueInput.removeAttribute('aria-invalid');
+      this.onSave(date, value, paused);
+      this.close();
+    });
+    const resetButton = contentEl.createEl('button', { text: 'Reset bar' });
+    if (!this.resetEnabled) {
+      resetButton.disabled = true;
+      resetButton.title = 'Reset is disabled in Settings';
+    }
+    resetButton.addEventListener('click', () => {
+      this.onReset();
       this.close();
     });
   }
@@ -113,6 +182,16 @@ export class ProgressBar extends MarkdownRenderChild {
   private trackEl: HTMLElement | null = null;
   private legendEl: HTMLElement | null = null;
   private historyEl: HTMLElement | null = null;
+  private gearEl: HTMLElement | null = null;
+  /** Drag-scrub state: pointer x at press, whether the drag passed threshold. */
+  private dragStartX: number | null = null;
+  private dragging = false;
+
+  /**
+   * Live registry for {perfect}: notePath -> barName -> display %.
+   * Updated on load and every change; entries removed on unload.
+   */
+  private static readonly registry = new Map<string, Map<string, number>>();
   /** Total actually used for percentages (tasks mode: live count). */
   private effectiveTotal: number;
   /** Recorded day history (today merged in-memory on change). */
@@ -167,6 +246,7 @@ export class ProgressBar extends MarkdownRenderChild {
       await this.loadInitialProgress(),
       this.options.total
     );
+    this.updateRegistry();
     this.render();
     this.registerEvents();
   }
@@ -174,6 +254,39 @@ export class ProgressBar extends MarkdownRenderChild {
   /** Stable persistence key: one bar is scoped to one note. */
   private get memoryKey(): string {
     return `${this.notePath}-${this.options.name}`;
+  }
+
+  /** History key for "now": today, or the week's Monday when weekly. */
+  private get persistDate(): string {
+    return this.options.cadence === 'weekly'
+      ? weekKeyOf(todayISO())
+      : todayISO();
+  }
+
+  /** Note that derived sources read from (cross-note override). */
+  private get sourceNotePath(): string {
+    return this.options.targetNote !== ''
+      ? this.options.targetNote
+      : this.notePath;
+  }
+
+  /** Completion percent as displayed (inverted goals count up to 100). */
+  private displayPercent(): number {
+    const raw = percentOf(this.progress, this.effectiveTotal);
+    return this.options.invert ? 100 - raw : raw;
+  }
+
+  private updateRegistry(): void {
+    let byName = ProgressBar.registry.get(this.notePath);
+    if (byName === undefined) {
+      byName = new Map();
+      ProgressBar.registry.set(this.notePath, byName);
+    }
+    byName.set(this.options.name, this.displayPercent());
+  }
+
+  override onunload(): void {
+    ProgressBar.registry.get(this.notePath)?.delete(this.options.name);
   }
 
   /**
@@ -191,7 +304,7 @@ export class ProgressBar extends MarkdownRenderChild {
     if (this.options.sourceMode !== 'manual') {
       return this.loadDerivedProgress();
     }
-    if (entry?.date === todayISO()) {
+    if (entry?.date === this.persistDate) {
       return entry.progress;
     }
     return this.options.initialProgress;
@@ -214,8 +327,12 @@ export class ProgressBar extends MarkdownRenderChild {
       }
       case 'tasks': {
         const content =
-          (await this.host.readNoteContent?.(this.notePath)) ?? '';
-        const counts = countTasks(content, options.taskFilter);
+          (await this.host.readNoteContent?.(this.sourceNotePath)) ?? '';
+        const counts = countTasks(
+          content,
+          options.taskFilter,
+          options.doneChars
+        );
         this.effectiveTotal = counts.total > 0 ? counts.total : options.total;
         derived = counts.done;
         break;
@@ -225,11 +342,18 @@ export class ProgressBar extends MarkdownRenderChild {
           options.propertyName === ''
             ? undefined
             : await this.host.getPropertyValue?.(
-                this.notePath,
+                this.sourceNotePath,
                 options.propertyName
               );
+        const mapped =
+          typeof raw === 'string'
+            ? parseValueMap(options.valueMapRaw).get(raw.trim())
+            : undefined;
         const numeric =
-          typeof raw === 'number' ? raw : Number.parseFloat(String(raw ?? ''));
+          mapped ??
+          (typeof raw === 'number'
+            ? raw
+            : Number.parseFloat(String(raw ?? '')));
         if (Number.isFinite(numeric)) {
           derived = numeric;
         } else {
@@ -245,17 +369,31 @@ export class ProgressBar extends MarkdownRenderChild {
     const clamped = clampToTotal(derived, this.effectiveTotal);
     // Snapshot today's derived value so streaks/history stay truthful
     // across renders without any user interaction.
-    void this.host.memory.recordProgress(this.memoryKey, todayISO(), clamped);
-    this.history = recordHistoryValue(this.history, todayISO(), clamped);
+    void this.host.memory.recordProgress(
+      this.memoryKey,
+      this.persistDate,
+      clamped,
+      {
+        graceDays: options.graceDays,
+        total: this.effectiveTotal,
+        cadence: options.cadence,
+      }
+    );
+    this.history = recordHistoryValue(this.history, this.persistDate, clamped);
     return clamped;
   }
 
   /** Dark-theme color pair when the OS/browser prefers dark. */
   private effectiveColors(): { fill: string; track: string } {
+    // Obsidian's own theme class wins when present; otherwise follow
+    // the OS/browser preference (documented system-theme behaviour).
+    const body = document.body;
     const dark =
       typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-color-scheme: dark)').matches;
+      (body.classList.contains('theme-dark') ||
+        (!body.classList.contains('theme-light') &&
+          typeof window.matchMedia === 'function' &&
+          window.matchMedia('(prefers-color-scheme: dark)').matches));
     return {
       fill:
         dark && this.options.colorDark !== ''
@@ -338,6 +476,31 @@ export class ProgressBar extends MarkdownRenderChild {
       trackEl.appendChild(marker);
     }
 
+    // Gear adjust button (24px AA target): the discoverable path to
+    // steppers, exact values, any-date backfill, and reset. History
+    // cells are display-only since this exists (dialectic O4).
+    const gearEl = document.createElement('button');
+    gearEl.type = 'button';
+    gearEl.dataset['gearButton'] = '';
+    gearEl.textContent = '⚙';
+    gearEl.setAttribute('aria-label', `Adjust ${this.options.name}`);
+    gearEl.title = 'Adjust value, backfill a day, or reset';
+    gearEl.style.position = 'absolute';
+    gearEl.style.right = '2px';
+    gearEl.style.top = '50%';
+    gearEl.style.transform = 'translateY(-50%)';
+    gearEl.style.width = '24px';
+    gearEl.style.height = '24px';
+    gearEl.style.minWidth = '24px';
+    gearEl.style.padding = '0';
+    gearEl.style.border = 'none';
+    gearEl.style.background = 'transparent';
+    gearEl.style.cursor = 'pointer';
+    gearEl.style.fontSize = '13px';
+    gearEl.style.lineHeight = '1';
+    trackEl.appendChild(gearEl);
+    this.gearEl = gearEl;
+
     containerEl.appendChild(trackEl);
 
     if (this.options.legend !== '') {
@@ -353,10 +516,16 @@ export class ProgressBar extends MarkdownRenderChild {
     // wrong bar (UX audit STATE-ERROR-COPY): e.g. a `totla:` typo.
     const allWarnings = [...this.options.warnings, ...this.runtimeWarnings];
     if (allWarnings.length > 0) {
+      // Issue-card list (blueprint): one row per problem, each with
+      // its correction hint baked into the message by the resolver.
       const warningEl = document.createElement('div');
       warningEl.className = 'progress-bar-warning';
       warningEl.style.fontSize = '0.85em';
-      warningEl.textContent = `Progress bar: ${allWarnings.join('; ')}`;
+      for (const warning of allWarnings) {
+        const row = document.createElement('div');
+        row.textContent = `Progress bar: ${warning}`;
+        warningEl.appendChild(row);
+      }
       containerEl.appendChild(warningEl);
     }
 
@@ -389,9 +558,18 @@ export class ProgressBar extends MarkdownRenderChild {
     wrap.style.marginTop = '4px';
     this.historyEl = wrap;
     const fillColor = this.effectiveColors().fill;
+    wrap.setAttribute('role', 'img');
+    wrap.setAttribute(
+      'aria-label',
+      `${this.options.name} history — use the gear button to backfill a day`
+    );
     const today = todayISO();
     const valueOn = (date: string): number | undefined =>
-      date === today ? this.progress : this.history[date];
+      date === today
+        ? this.progress
+        : this.history[
+            this.options.cadence === 'weekly' ? weekKeyOf(date) : date
+          ];
 
     if (view === 'heatmap') {
       wrap.style.display = 'grid';
@@ -401,25 +579,26 @@ export class ProgressBar extends MarkdownRenderChild {
       for (let offset = 83; offset >= 0; offset--) {
         const date = this.dateDaysAgo(offset);
         const value = valueOn(date);
-        const cell = document.createElement('button');
-        cell.type = 'button';
+        // Display-only cell (gear modal owns backfill): not a tab stop
+        // and not a sub-AA target, with the wrap carrying one label.
+        const cell = document.createElement('div');
         cell.dataset['historyCell'] = date;
         const label =
-          value === undefined ? `${date}: no entry` : `${date}: ${value}`;
+          value === undefined
+            ? `${date}: no entry`
+            : value === -1
+              ? `${date}: paused`
+              : `${date}: ${value}`;
         cell.title = label;
-        cell.setAttribute('aria-label', `${label} — click to backfill`);
         cell.style.width = '10px';
         cell.style.height = '10px';
-        cell.style.padding = '0';
-        cell.style.border = 'none';
         cell.style.backgroundColor = fillColor;
         cell.style.opacity =
           value === undefined
             ? '0.12'
-            : `${0.25 + 0.75 * (percentOf(value, this.effectiveTotal) / 100)}`;
-        this.registerDomEvent(cell, 'click', () => {
-          this.openBackfill(date, value ?? 0);
-        });
+            : value === -1
+              ? '0.35'
+              : `${0.25 + 0.75 * (percentOf(value, this.effectiveTotal) / 100)}`;
         wrap.appendChild(cell);
       }
     } else {
@@ -431,25 +610,26 @@ export class ProgressBar extends MarkdownRenderChild {
       for (let offset = 13; offset >= 0; offset--) {
         const date = this.dateDaysAgo(offset);
         const value = valueOn(date);
-        const bar = document.createElement('button');
-        bar.type = 'button';
+        const bar = document.createElement('div');
         bar.dataset['historyCell'] = date;
         const label =
-          value === undefined ? `${date}: no entry` : `${date}: ${value}`;
+          value === undefined
+            ? `${date}: no entry`
+            : value === -1
+              ? `${date}: paused`
+              : `${date}: ${value}`;
         bar.title = label;
-        bar.setAttribute('aria-label', `${label} — click to backfill`);
         bar.style.width = '10px';
-        bar.style.padding = '0';
-        bar.style.border = 'none';
         bar.style.backgroundColor = fillColor;
-        bar.style.opacity = value === undefined ? '0.15' : '0.85';
+        bar.style.opacity =
+          value === undefined ? '0.15' : value === -1 ? '0.35' : '0.85';
         bar.style.height = `${Math.max(
           4,
-          percentOf(value ?? 0, this.effectiveTotal)
+          percentOf(
+            value !== undefined && value >= 0 ? value : 0,
+            this.effectiveTotal
+          )
         )}%`;
-        this.registerDomEvent(bar, 'click', () => {
-          this.openBackfill(date, value ?? 0);
-        });
         wrap.appendChild(bar);
       }
     }
@@ -458,22 +638,55 @@ export class ProgressBar extends MarkdownRenderChild {
     containerEl.appendChild(wrap);
   }
 
-  /** Open the backfill modal for one day; save refreshes history. */
-  private openBackfill(date: string, value: number): void {
-    if (this.host.app === undefined) {
+  /**
+   * Record one dated value (backfill semantics shared by the gear
+   * modal): clamped, paused-aware, derived-today refused loudly,
+   * today on manual bars also moves the live value.
+   */
+  private saveDatedValue(d: string, v: number, paused: boolean): void {
+    if (this.isDerived && d === todayISO() && !paused) {
+      new Notice(
+        'Derived bars are read-only: today value comes from its source'
+      );
       return;
     }
-    const modal = new BackfillModal(this.host.app, date, value, (d, v) => {
-      void this.host.memory.recordProgress(this.memoryKey, d, v).then(() => {
-        this.history = recordHistoryValue(this.history, d, v);
-        if (d === todayISO() && !this.isDerived) {
-          this.setProgress(v);
+    const recorded = paused ? -1 : clampToTotal(v, this.effectiveTotal);
+    void this.host.memory
+      .recordProgress(this.memoryKey, d, recorded, {
+        graceDays: this.options.graceDays,
+        total: this.effectiveTotal,
+        cadence: this.options.cadence,
+      })
+      .then(() => {
+        this.history = recordHistoryValue(this.history, d, recorded);
+        if (d === todayISO() && !this.isDerived && !paused) {
+          this.setProgress(recorded);
         } else {
           this.renderHistory();
           this.updateLegend();
         }
       });
-    });
+  }
+
+  /** Open the gear adjust modal (steppers, exact value, backfill, reset). */
+  private openAdjust(date: string, value: number): void {
+    if (this.host.app === undefined) {
+      return;
+    }
+    const modal = new AdjustModal(
+      this.host.app,
+      this.options.name,
+      date,
+      value,
+      this.options.increment,
+      this.host.settings.enableResetOnRightClick,
+      (d, v, paused) => {
+        this.saveDatedValue(d, v, paused);
+      },
+      () => {
+        this.resetProgress();
+      }
+    );
     modal.open();
   }
 
@@ -482,21 +695,17 @@ export class ProgressBar extends MarkdownRenderChild {
     if (this.fillEl === null) {
       return;
     }
-    this.fillEl.style.width = `${percentOf(
-      this.progress,
-      this.effectiveTotal
-    )}%`;
+    this.fillEl.style.width = `${this.displayPercent()}%`;
     const rounded = Math.round(this.progress);
     if (this.trackEl !== null) {
       this.trackEl.setAttribute('aria-valuemax', `${this.effectiveTotal}`);
       this.trackEl.setAttribute('aria-valuenow', `${rounded}`);
       this.trackEl.setAttribute(
         'aria-valuetext',
-        `${rounded}/${this.effectiveTotal} (${Math.round(
-          percentOf(this.progress, this.effectiveTotal)
-        )}%)`
+        `${rounded}/${this.effectiveTotal} (${Math.round(this.displayPercent())}%)`
       );
     }
+    this.updateRegistry();
     this.updateLegend();
   }
 
@@ -568,27 +777,68 @@ export class ProgressBar extends MarkdownRenderChild {
       {
         progressTerm: this.host.settings.progressTerm,
         totalTerm: this.host.settings.totalTerm,
-      }
+      },
+      this.displayPercent()
     );
-    // Built-in computed terms (SOTA): {streak} and {pace}.
+    // Built-in computed terms (SOTA): {streak}, {pace}, {eta}, {perDay},
+    // {trend7}, {trend30}, {perfect}.
     const today = todayISO();
+    const mergedHistory = {
+      ...this.history,
+      [this.persistDate]: this.progress,
+    };
     const streak = streakWithGrace(
-      { ...this.history, [today]: this.progress },
-      today,
-      this.options.graceDays
+      mergedHistory,
+      this.options.cadence === 'weekly' ? weekKeyOf(today) : today,
+      this.options.graceDays,
+      this.options.cadence === 'weekly' ? 7 : 1
     );
     const expected = paceFraction(
       this.options.startDate,
       this.options.deadline,
       new Date()
     );
+    const peers = ProgressBar.registry.get(this.notePath);
+    const perfect =
+      peers !== undefined &&
+      peers.size > 0 &&
+      [...peers.values()].every((pct) => pct >= 100)
+        ? 'perfect day'
+        : '';
+    const fmtTrend = (n: number): string => (n > 0 ? `+${n}%` : `${n}%`);
     const rendered = withTerms
       .split('{streak}')
       .join(`${streak}`)
       .split('{pace}')
       .join(
         paceLabel(percentOf(this.progress, this.effectiveTotal) / 100, expected)
-      );
+      )
+      .split('{eta}')
+      .join(
+        this.options.invert
+          ? ''
+          : projectedEtaDate(
+              mergedHistory,
+              today,
+              this.progress,
+              this.effectiveTotal
+            )
+      )
+      .split('{perDay}')
+      .join(
+        dailyNeeded(
+          this.progress,
+          this.effectiveTotal,
+          this.options.deadline,
+          today
+        )
+      )
+      .split('{trend7}')
+      .join(fmtTrend(trendDelta(mergedHistory, today, 7, this.effectiveTotal)))
+      .split('{trend30}')
+      .join(fmtTrend(trendDelta(mergedHistory, today, 30, this.effectiveTotal)))
+      .split('{perfect}')
+      .join(perfect);
     this.legendEl.innerText = rendered;
     // Accessible name = rendered text, kept in sync on every change.
     this.trackEl?.setAttribute('aria-label', rendered);
@@ -622,20 +872,79 @@ export class ProgressBar extends MarkdownRenderChild {
         this.pressTimer = null;
       }
     };
-    this.registerDomEvent(this.trackEl, 'pointerdown', () => {
-      if (!this.host.settings.enableResetOnRightClick) {
-        return;
+    this.registerDomEvent(
+      this.trackEl,
+      'pointerdown',
+      (event: PointerEvent) => {
+        this.dragStartX = event.clientX;
+        this.dragging = false;
+        if (!this.host.settings.enableResetOnRightClick) {
+          return;
+        }
+        clearPressTimer();
+        this.pressTimer = setTimeout(() => {
+          this.pressTimer = null;
+          this.suppressNextClick = true;
+          this.resetProgress();
+        }, 600);
       }
-      clearPressTimer();
-      this.pressTimer = setTimeout(() => {
-        this.pressTimer = null;
+    );
+    // Drag-scrub (SOTA interaction): dragging across the track sets the
+    // value by position; the trailing click is eaten, and scrubbing
+    // cancels any pending long-press reset.
+    this.registerDomEvent(
+      this.trackEl,
+      'pointermove',
+      (event: PointerEvent) => {
+        if (
+          this.dragStartX === null ||
+          this.isDerived ||
+          this.trackEl === null ||
+          (event.buttons & 1) === 0
+        ) {
+          return;
+        }
+        if (Math.abs(event.clientX - this.dragStartX) <= 4) {
+          return;
+        }
+        this.dragging = true;
+        clearPressTimer();
+        const rect = this.trackEl.getBoundingClientRect();
+        if (rect.width <= 0) {
+          return;
+        }
+        const fraction = Math.min(
+          1,
+          Math.max(0, (event.clientX - rect.left) / rect.width)
+        );
+        const value = this.options.invert
+          ? this.effectiveTotal * (1 - fraction)
+          : this.effectiveTotal * fraction;
+        this.setProgress(value);
+      }
+    );
+    this.registerDomEvent(this.trackEl, 'pointerup', () => {
+      if (this.dragging) {
         this.suppressNextClick = true;
-        this.resetProgress();
-      }, 600);
+      }
+      this.dragging = false;
+      this.dragStartX = null;
     });
     this.registerDomEvent(this.trackEl, 'pointerup', clearPressTimer);
     this.registerDomEvent(this.trackEl, 'pointerleave', clearPressTimer);
-    this.registerDomEvent(this.trackEl, 'pointercancel', clearPressTimer);
+    this.registerDomEvent(this.trackEl, 'pointercancel', () => {
+      this.dragging = false;
+      this.dragStartX = null;
+      clearPressTimer();
+    });
+
+    // Gear adjust (always available; reset inside honours the toggle).
+    if (this.gearEl !== null) {
+      this.registerDomEvent(this.gearEl, 'click', (event: MouseEvent) => {
+        event.stopPropagation();
+        this.openAdjust(todayISO(), this.progress);
+      });
+    }
 
     // Keyboard parity with pointer operation (slider pattern):
     // arrows step by `increment`, Enter/Space step forward, Home/End
@@ -646,15 +955,22 @@ export class ProgressBar extends MarkdownRenderChild {
         case 'ArrowRight':
         case 'ArrowUp':
           event.preventDefault();
+          // Completion direction: inverted goals step the VALUE down.
           this.setProgress(
-            clampToTotal(this.progress + step, this.options.total)
+            clampToTotal(
+              this.progress + (this.options.invert ? -step : step),
+              this.effectiveTotal
+            )
           );
           break;
         case 'ArrowLeft':
         case 'ArrowDown':
           event.preventDefault();
           this.setProgress(
-            clampToTotal(this.progress - step, this.options.total)
+            clampToTotal(
+              this.progress + (this.options.invert ? step : -step),
+              this.effectiveTotal
+            )
           );
           break;
         case 'Home':
@@ -667,7 +983,7 @@ export class ProgressBar extends MarkdownRenderChild {
           break;
         case 'End':
           event.preventDefault();
-          this.setProgress(this.options.total);
+          this.setProgress(this.options.invert ? 0 : this.effectiveTotal);
           break;
         case 'Enter':
         case ' ':
@@ -688,13 +1004,17 @@ export class ProgressBar extends MarkdownRenderChild {
     });
   }
 
-  /** Advance by `increment`, clamped at the total (never wraps to 0). */
+  /** Advance completion by `increment` (never wraps to 0). */
   private incrementProgress(): void {
+    if (this.options.invert) {
+      this.setProgress(this.progress - this.options.increment);
+      return;
+    }
     this.setProgress(
       nextProgressAfterClick(
         this.progress,
         this.options.increment,
-        this.options.total
+        this.effectiveTotal
       )
     );
   }
@@ -709,13 +1029,19 @@ export class ProgressBar extends MarkdownRenderChild {
    * resets never steal focus.
    */
   private resetProgress(fromKeyboard = false): void {
-    const previous = this.progress;
-    if (previous === 0) {
+    // Derived bars are read-only (M2): a reset gesture must not claim
+    // a reset happened — no Notice, no Undo, no focus theft.
+    if (this.isDerived) {
       return;
     }
-    this.setProgress(0);
+    const previous = this.progress;
+    const target = this.options.invert ? this.effectiveTotal : 0;
+    if (previous === target) {
+      return;
+    }
+    this.setProgress(target);
     const notice = new Notice(
-      `Progress reset to 0 (${this.options.name})`,
+      `Progress reset to ${target} (${this.options.name})`,
       15000
     );
     const undoButton = document.createElement('button');
@@ -740,16 +1066,49 @@ export class ProgressBar extends MarkdownRenderChild {
     if (this.isDerived) {
       return;
     }
-    this.progress = value;
-    this.history = recordHistoryValue(this.history, todayISO(), value);
+    // Every funnel caller clamps here, once: no path (clicks, keys,
+    // backfill, undo) can store or display a value outside [0, total].
+    this.progress = clampToTotal(value, this.effectiveTotal);
+    this.history = recordHistoryValue(
+      this.history,
+      this.persistDate,
+      this.progress
+    );
     this.applyFill();
+    this.renderHistory();
     this.playWaveFlourish();
-    void this.persistProgress(value);
+    void this.persistProgress(this.progress);
   }
 
   private persistProgress(value: number): Promise<void> {
     return this.host.memory
-      .recordProgress(this.memoryKey, todayISO(), value)
+      .recordProgress(this.memoryKey, this.persistDate, value, {
+        graceDays: this.options.graceDays,
+        total: this.effectiveTotal,
+        cadence: this.options.cadence,
+      })
+      .then(() => {
+        this.host.onProgressRecorded?.();
+        // Optional frontmatter write-back (cross-note tracking): the
+        // target note's property mirrors this bar's live value.
+        if (
+          this.options.writeProgressTo !== '' &&
+          this.host.writePropertyValue
+        ) {
+          void this.host
+            .writePropertyValue(
+              this.sourceNotePath,
+              this.options.writeProgressTo,
+              value
+            )
+            .catch((error: unknown) => {
+              console.error(
+                '[progress-bar-plugin] Failed to write back progress:',
+                error
+              );
+            });
+        }
+      })
       .catch((error: unknown) => {
         console.error('[progress-bar-plugin] Failed to save progress:', error);
       });

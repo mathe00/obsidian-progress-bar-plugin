@@ -15,7 +15,7 @@ function renderModal(): {
   field: (label: string) => HTMLInputElement;
   insertButton: () => HTMLElement;
 } {
-  const editor = { replaceSelection: vi.fn() };
+  const editor = { replaceSelection: vi.fn(), getValue: () => '' };
   const modal = new InsertBarModal(
     {} as never,
     editor as unknown as Editor,

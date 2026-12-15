@@ -61,6 +61,15 @@ export function isHistoryView(value: string): value is HistoryView {
   return (HISTORY_VIEWS as readonly string[]).includes(value);
 }
 
+/** Persistence cadence: daily value reset, or one value per week (Monday key). */
+export type BarCadence = 'daily' | 'weekly';
+
+export const BAR_CADENCES: readonly BarCadence[] = ['daily', 'weekly'];
+
+export function isBarCadence(value: string): value is BarCadence {
+  return (BAR_CADENCES as readonly string[]).includes(value);
+}
+
 /** Global plugin settings, persisted by Obsidian in `data.json`. */
 export interface PluginSettings {
   /** Placeholder replaced by the current progress inside legends. */
@@ -104,6 +113,59 @@ export function createDefaultSettings(): PluginSettings {
   };
 }
 
+/**
+ * Known CSS named colors (plus CSS-wide keywords) for pure validation.
+ * Lives in types.ts so both settings normalization (load path) and
+ * per-bar resolution (utils) share one definition.
+ */
+const NAMED_CSS_COLORS: ReadonlySet<string> = new Set([
+  'black',
+  'silver',
+  'gray',
+  'grey',
+  'white',
+  'maroon',
+  'red',
+  'purple',
+  'fuchsia',
+  'green',
+  'lime',
+  'olive',
+  'yellow',
+  'navy',
+  'blue',
+  'teal',
+  'aqua',
+  'orange',
+  'pink',
+  'brown',
+  'cyan',
+  'magenta',
+  'gold',
+  'violet',
+  'indigo',
+  'transparent',
+  'currentcolor',
+  'inherit',
+  'initial',
+  'unset',
+  'revert',
+  'revert-layer',
+]);
+
+/**
+ * Pure CSS-color sanity check: hex, rgb()/rgba()/hsl()/hsla()
+ * functional notation, or a known named color. Deterministic in
+ * every DOM implementation (unlike CSS.supports on bare idents).
+ */
+export function isValidCssColor(value: string): boolean {
+  const v = value.trim().toLowerCase();
+  if (v === '') return false;
+  if (NAMED_CSS_COLORS.has(v)) return true;
+  if (/^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/.test(v)) return true;
+  return /^(?:rgb|rgba|hsl|hsla)\((?:[^()]|\([^()]*\))*\)$/.test(v);
+}
+
 /** {@linkcode parseBarSource} output with every field resolved against defaults. */
 export interface ResolvedBarOptions {
   initialProgress: number;
@@ -139,6 +201,18 @@ export interface ResolvedBarOptions {
   /** Dark-theme overrides; empty means reuse the light color. */
   colorDark: string;
   backgroundColorDark: string;
+  /** Persistence cadence (`cadence: weekly` keys history by Monday). */
+  cadence: BarCadence;
+  /** Inverted goal (at-most): fill/percent count down from total. */
+  invert: boolean;
+  /** Other note to derive from (tasks/property) or write back to. */
+  targetNote: string;
+  /** Frontmatter key updated on manual changes (write-back). */
+  writeProgressTo: string;
+  /** Checkbox characters counting as done for `source: tasks`. */
+  doneChars: string;
+  /** Raw `valueMap: ⭐=1,ok=2` mapping for property values. */
+  valueMapRaw: string;
   /**
    * Human-readable problems found in the code block (unknown options,
    * invalid numeric values…), rendered inline under the bar instead of
@@ -159,6 +233,12 @@ export interface MemoryEntry {
    * memory files written before history existed.
    */
   history?: Record<string, number>;
+  /** Per-bar grace snapshot at last write (export uses it for streaks). */
+  graceDays?: number;
+  /** Per-bar total snapshot at last write (status-bar/export views). */
+  total?: number;
+  /** Per-bar cadence snapshot (weekly keys are Monday dates). */
+  cadence?: BarCadence;
 }
 
 /** Shape of `progressBarMemory.json`: keyed by `<notePath>-<barName>`. */
@@ -191,16 +271,36 @@ export function normalizePluginSettings(saved: unknown): PluginSettings {
   const historyViewCandidate = fields.get('historyView');
   const graceCandidate = fields.get('graceDays');
 
+  // Load-path validation mirrors the settings-tab validators (M4):
+  // a hand-edited or legacy data.json must not smuggle invalid CSS
+  // values past normalization into every bar's defaults.
+  const colorOr = (key: string, fallback: string): string => {
+    const v = stringOr(key, fallback);
+    return isValidCssColor(v) ? v : fallback;
+  };
+  const durationOr = (key: string, fallback: string): string => {
+    const v = stringOr(key, fallback);
+    return /^\d+(?:\.\d+)?(?:ms|s)$/.test(v.trim()) ? v : fallback;
+  };
+  const fontSizeOr = (key: string, fallback: string): string => {
+    const v = stringOr(key, fallback);
+    return /^\d+(?:\.\d+)?(?:px|em|rem|pt|%)$/.test(v.trim()) ? v : fallback;
+  };
+  const termOr = (key: string, fallback: string): string => {
+    const v = stringOr(key, fallback);
+    return v.trim() !== '' && !/[\s{}]/.test(v) ? v : fallback;
+  };
+
   return {
-    progressTerm: stringOr('progressTerm', defaults.progressTerm),
-    totalTerm: stringOr('totalTerm', defaults.totalTerm),
-    barColor: stringOr('barColor', defaults.barColor),
-    backgroundColor: stringOr('backgroundColor', defaults.backgroundColor),
-    transitionDuration: stringOr(
+    progressTerm: termOr('progressTerm', defaults.progressTerm),
+    totalTerm: termOr('totalTerm', defaults.totalTerm),
+    barColor: colorOr('barColor', defaults.barColor),
+    backgroundColor: colorOr('backgroundColor', defaults.backgroundColor),
+    transitionDuration: durationOr(
       'transitionDuration',
       defaults.transitionDuration
     ),
-    legendFontSize: stringOr('legendFontSize', defaults.legendFontSize),
+    legendFontSize: fontSizeOr('legendFontSize', defaults.legendFontSize),
     animation:
       typeof animationCandidate === 'string' &&
       isAnimationMode(animationCandidate)

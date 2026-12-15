@@ -9,13 +9,17 @@ import {
   buildBarBlock,
   clampToTotal,
   countTasks,
+  dailyNeeded,
   nextProgressAfterClick,
   paceFraction,
   paceLabel,
   parseBarGroup,
   parseBarSource,
   parseIntSafe,
+  parseSentenceLog,
+  parseValueMap,
   percentOf,
+  projectedEtaDate,
   recordHistoryValue,
   resolveBarOptions,
   sanitizeBarName,
@@ -23,6 +27,8 @@ import {
   stripQuotes,
   timeFraction,
   todayISO,
+  trendDelta,
+  weekKeyOf,
 } from './utils';
 import { createDefaultSettings } from './types';
 
@@ -225,7 +231,9 @@ describe('resolveBarOptions', () => {
       'name: Broken\ntotla: 3000\ntotal: 0\nincrement: -5',
       settings
     );
-    expect(options.warnings).toContain('unknown option "totla"');
+    expect(options.warnings).toContain(
+      'unknown option "totla" (did you mean "total"?)'
+    );
     expect(options.warnings).toContain('invalid total "0"');
     expect(options.warnings).toContain('invalid increment "-5"');
     // Falls back to safe defaults instead of a dead 0% bar.
@@ -251,6 +259,24 @@ describe('resolveBarOptions', () => {
     );
     expect(ok.warnings).toEqual([]);
     expect(ok.color).toBe('#00ff00');
+  });
+
+  it('warns on invalid dark colors and raw CSS fields with fallbacks', () => {
+    const options = resolveBarOptions(
+      'name: X\ncolorDark: notacolor\nbackgroundColorDark: "#zzzzzz"\nwidth: banana\nheight: huge\ntransitionDuration: bogus\nlegendFontSize: gigantic',
+      settings
+    );
+    expect(options.warnings).toContain('invalid colorDark "notacolor"');
+    expect(options.warnings).toContain('invalid backgroundColorDark "#zzzzzz"');
+    expect(options.warnings).toContain('invalid width "banana"');
+    expect(options.warnings).toContain('invalid height "huge"');
+    expect(options.warnings).toContain('invalid transitionDuration "bogus"');
+    expect(options.warnings).toContain('invalid legendFontSize "gigantic"');
+    expect(options.colorDark).toBe('');
+    expect(options.width).toBe('100%');
+    expect(options.height).toBe('30px');
+    expect(options.transitionDuration).toBe(settings.transitionDuration);
+    expect(options.legendFontSize).toBe(settings.legendFontSize);
   });
 
   it('warns on a non-numeric initialProgress and falls back to 0', () => {
@@ -464,6 +490,38 @@ describe('parseBarGroup and buildBarBlock', () => {
     );
     expect(group.title).toBe('');
     expect(group.bars.map((b) => b.name)).toEqual(['Solo', 'Duo']);
+  });
+
+  it('derives week keys, trends, ETAs, daily needs, maps and sentences', () => {
+    // 2026-01-15 is a Thursday; its Monday is 2026-01-12.
+    expect(weekKeyOf('2026-01-15')).toBe('2026-01-12');
+    expect(weekKeyOf('2026-01-12')).toBe('2026-01-12');
+
+    const history: Record<string, number> = {};
+    for (let i = 13; i >= 0; i--) {
+      const d = new Date(2026, 0, 15);
+      d.setDate(d.getDate() - i);
+      history[todayISO(d)] = 50 - i;
+    }
+    expect(trendDelta(history, '2026-01-15', 7, 100)).toBeGreaterThan(0);
+    const eta = projectedEtaDate(history, '2026-01-15', 50, 100);
+    expect(eta > '2026-01-15').toBe(true);
+    expect(dailyNeeded(50, 100, '2026-01-31', '2026-01-15')).toBe('4');
+    expect(dailyNeeded(50, 100, '2026-01-15', '2026-01-15')).toBe('');
+
+    expect(parseValueMap('low=1,ok=2,great=3,nope,bad=x').get('ok')).toBe(2);
+    expect(parseSentenceLog('Water +250')).toEqual({
+      name: 'Water',
+      kind: 'add',
+      amount: 250,
+    });
+    expect(parseSentenceLog('Water = 500')?.kind).toBe('set');
+    expect(parseSentenceLog('Water done')?.kind).toBe('done');
+    expect(parseSentenceLog('hello there')).toBeNull();
+    expect(countTasks('- [>] Forward\n- [ ] Todo', '', '>')).toEqual({
+      done: 1,
+      total: 2,
+    });
   });
 
   it('builds a complete fenced block with optional lines', () => {

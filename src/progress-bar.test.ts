@@ -138,6 +138,9 @@ describe('ProgressBar', () => {
       date: todayISO(),
       progress: 50,
       history: { [todayISO()]: 50 },
+      graceDays: 0,
+      total: 3000,
+      cadence: 'daily',
     });
   });
 
@@ -433,19 +436,25 @@ describe('ProgressBar', () => {
     ).toHaveLength(14);
   });
 
-  it('backfills a day through the modal and persists it to history', async () => {
+  it('backfills a past day through the gear modal and persists it', async () => {
     const { host, adapter } = createHost({ withApp: true });
     const { containerEl } = await mount(
       'name: Fill\ntotal: 100\nhistoryView: chart',
       host
     );
-    const cell = containerEl.querySelector<HTMLElement>('[data-history-cell]');
-    expect(cell).not.toBeNull();
-    cell?.dispatchEvent(new MouseEvent('click'));
+    // History cells are display-only now; the gear is the backfill path.
+    const gear = containerEl.querySelector<HTMLElement>('[data-gear-button]');
+    expect(gear).not.toBeNull();
+    gear?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     await flush();
 
+    const dateInput = document.querySelector<HTMLInputElement>(
+      'input[aria-label="Date"]'
+    );
+    expect(dateInput).not.toBeNull();
+    if (dateInput) dateInput.value = '2020-01-01';
     const numberInput = document.querySelector<HTMLInputElement>(
-      '.notice input[type="number"], input[type="number"]'
+      'input[aria-label="Progress value for this day"]'
     );
     expect(numberInput).not.toBeNull();
     if (numberInput) numberInput.value = '77';
@@ -460,9 +469,7 @@ describe('ProgressBar', () => {
       string,
       { history?: Record<string, number> }
     >;
-    expect(
-      Object.values(saved['notes/today.md-Fill']?.history ?? {})
-    ).toContain(77);
+    expect(saved['notes/today.md-Fill']?.history?.['2020-01-01']).toBe(77);
   });
 
   it('drops transitions and the wave flourish under reduced motion', async () => {
@@ -598,20 +605,17 @@ describe('ProgressBar', () => {
     }
   });
 
-  it('updates today progress when backfilling today', async () => {
+  it('updates today progress when backfilling today via gear', async () => {
     const { host, adapter } = createHost({ withApp: true });
     const { containerEl } = await mount(
       'name: TodayFill\ntotal: 100\nhistoryView: chart\ninitialProgress: 10',
       host
     );
-    const cells = containerEl.querySelectorAll<HTMLElement>(
-      '[data-history-cell]'
-    );
-    const todayCell = cells[cells.length - 1];
-    todayCell?.dispatchEvent(new MouseEvent('click'));
+    const gear = containerEl.querySelector<HTMLElement>('[data-gear-button]');
+    gear?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     await flush();
     const numberInput = document.querySelector<HTMLInputElement>(
-      'input[type="number"]'
+      'input[aria-label="Progress value for this day"]'
     );
     expect(numberInput).not.toBeNull();
     if (numberInput) numberInput.value = '66';
@@ -625,6 +629,191 @@ describe('ProgressBar', () => {
       { progress: number }
     >;
     expect(saved['notes/today.md-TodayFill']?.progress).toBe(66);
+  });
+
+  it('ignores reset gestures on derived bars (no false reset notice)', async () => {
+    const { host } = createHost({ propertyValue: 42 });
+    const { containerEl } = await mount(
+      'name: Derived\nsource: property\nproperty: progress\ntotal: 100\ninitialProgress: 42',
+      host
+    );
+    const { trackEl, fillEl } = queryFill(containerEl);
+    trackEl.dispatchEvent(new MouseEvent('contextmenu'));
+    await flush();
+    expect(fillEl.style.width).toBe('42%');
+    expect(document.querySelector('.notice')).toBeNull();
+    expect(document.activeElement).not.toBe(
+      document.querySelector('.notice button')
+    );
+  });
+
+  it('refreshes the history chart cell for today after a click', async () => {
+    const { host } = createHost();
+    const { containerEl } = await mount(
+      'name: Live\ntotal: 100\nincrement: 10\ninitialProgress: 20\nhistoryView: chart',
+      host
+    );
+    const { trackEl } = queryFill(containerEl);
+    const todayCell = (): HTMLElement => {
+      const cells = containerEl.querySelectorAll<HTMLElement>(
+        '[data-history-cell]'
+      );
+      return cells[cells.length - 1] as HTMLElement;
+    };
+    expect(todayCell().style.height).toBe('20%');
+    trackEl.dispatchEvent(new MouseEvent('click', { button: 0 }));
+    await flush();
+    expect(todayCell().style.height).toBe('30%');
+  });
+
+  it('inverts display and clicks for at-most goals (invert: true)', async () => {
+    const { host } = createHost();
+    const { containerEl } = await mount(
+      'name: Limit\ntotal: 100\ninvert: true\ninitialProgress: 80\nincrement: 10\nlegend: {percent}%',
+      host
+    );
+    const { trackEl, fillEl } = queryFill(containerEl);
+    expect(fillEl.style.width).toBe('20%'); // 80 remaining of 100 = 20% done
+    trackEl.dispatchEvent(new MouseEvent('click', { button: 0 }));
+    await flush();
+    expect(fillEl.style.width).toBe('30%'); // value 70 → 30% done
+    const legendEl = Array.from(containerEl.children).at(-1) as HTMLElement;
+    expect(legendEl.innerText).toBe('30%');
+  });
+
+  it('keys weekly cadence persistence by Monday', async () => {
+    const { host, adapter } = createHost();
+    const { containerEl } = await mount(
+      'name: Weekly\ncadence: weekly\ntotal: 100\nincrement: 10',
+      host
+    );
+    const { trackEl } = queryFill(containerEl);
+    trackEl.dispatchEvent(new MouseEvent('click', { button: 0 }));
+    await flush();
+    const saved = JSON.parse(adapter.content ?? '{}') as Record<
+      string,
+      { date: string; cadence?: string }
+    >;
+    const monday = new Date();
+    monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
+    expect(saved['notes/today.md-Weekly']?.date).toBe(todayISO(monday));
+    expect(saved['notes/today.md-Weekly']?.cadence).toBe('weekly');
+  });
+
+  it('renders history cells as display-only divs with a gear path', async () => {
+    const { host } = createHost({ withApp: true });
+    const { containerEl } = await mount(
+      'name: Cells\ntotal: 100\nhistoryView: heatmap',
+      host
+    );
+    const cell = containerEl.querySelector('[data-history-cell]');
+    expect(cell?.tagName).toBe('DIV');
+    expect(containerEl.querySelector('[data-gear-button]')).not.toBeNull();
+  });
+
+  it('scrubs the value by dragging across the track', async () => {
+    const { host } = createHost();
+    const { containerEl } = await mount(
+      'name: Drag\ntotal: 100\ninitialProgress: 10',
+      host
+    );
+    const { trackEl, fillEl } = queryFill(containerEl);
+    trackEl.getBoundingClientRect = () =>
+      ({
+        x: 0,
+        y: 0,
+        left: 0,
+        top: 0,
+        right: 100,
+        bottom: 30,
+        width: 100,
+        height: 30,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    const down = new MouseEvent('pointerdown', { clientX: 10, bubbles: true });
+    trackEl.dispatchEvent(down);
+    const move = new MouseEvent('pointermove', { clientX: 60, bubbles: true });
+    Object.defineProperty(move, 'buttons', { value: 1 });
+    trackEl.dispatchEvent(move);
+    await flush();
+    expect(fillEl.style.width).toBe('60%');
+    // Trailing click is eaten after a drag.
+    trackEl.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }));
+    trackEl.dispatchEvent(new MouseEvent('click', { button: 0 }));
+    await flush();
+    expect(fillEl.style.width).toBe('60%');
+  });
+
+  it('renders {perfect} when every bar in the note is complete', async () => {
+    const { host } = createHost();
+    const a = await mount(
+      'name: PA\ntotal: 100\ninitialProgress: 100\nlegend: "{perfect}"',
+      host,
+      'notes/perfect-day.md'
+    );
+    await mount(
+      'name: PB\ntotal: 100\ninitialProgress: 100',
+      host,
+      'notes/perfect-day.md'
+    );
+    const { trackEl } = queryFill(a.containerEl);
+    trackEl.dispatchEvent(new MouseEvent('click', { button: 0 }));
+    await flush();
+    const legendEl = Array.from(a.containerEl.children).at(-1) as HTMLElement;
+    expect(legendEl.innerText).toBe('perfect day');
+  });
+
+  it('reads derived sources from targetNote (cross-note)', async () => {
+    let seenPath = '';
+    const { host } = createHost();
+    host.readNoteContent = (path: string) => {
+      seenPath = path;
+      return Promise.resolve('- [x] Done thing');
+    };
+    const { containerEl } = await mount(
+      'name: Cross\nsource: tasks\ntargetNote: Other.md\nlegend: {current_progress}/{total}',
+      host
+    );
+    expect(seenPath).toBe('Other.md');
+    const { fillEl } = queryFill(containerEl);
+    expect(fillEl.style.width).toBe('100%');
+  });
+
+  it('writes back manual changes to frontmatter when writeTo is set', async () => {
+    const writeBack = vi.fn(() => Promise.resolve());
+    const { host } = createHost();
+    host.writePropertyValue = writeBack;
+    const { containerEl } = await mount(
+      'name: Mirror\ntotal: 100\nincrement: 5\nwriteTo: energy',
+      host
+    );
+    const { trackEl } = queryFill(containerEl);
+    trackEl.dispatchEvent(new MouseEvent('click', { button: 0 }));
+    await flush();
+    await flush();
+    expect(writeBack).toHaveBeenCalledWith('notes/today.md', 'energy', 5);
+  });
+
+  it('renders {eta}, {perDay}, and {trend7} from recorded history', async () => {
+    const { host, adapter } = createHost();
+    const history: Record<string, number> = {};
+    for (let i = 13; i >= 0; i--) {
+      const d = new Date();
+      d.setDate(d.getDate() - i);
+      history[todayISO(d)] = 50 - i;
+    }
+    adapter.content = JSON.stringify({
+      'notes/today.md-Forecast': { date: todayISO(), progress: 50, history },
+    });
+    const futureDeadline = todayISO(new Date(Date.now() + 30 * 86400000));
+    const { containerEl } = await mount(
+      `name: Forecast\ntotal: 100\ndeadline: ${futureDeadline}\nlegend: "eta {eta} · {perDay}/day · trend {trend7}"`,
+      host
+    );
+    const legendEl = Array.from(containerEl.children).at(-1) as HTMLElement;
+    expect(legendEl.innerText).toMatch(/eta \d{4}-\d{2}-\d{2}/);
+    expect(legendEl.innerText).toMatch(/\d+\/day/);
+    expect(legendEl.innerText).not.toContain('{trend7}');
   });
 
   it('uses dark color overrides when the system prefers dark', async () => {

@@ -52,12 +52,26 @@ export class InsertBarModal extends Modal {
     const preview = contentEl.createEl('p', {
       text: 'Preview: Progress: 0/100',
     });
+    const matchLine = contentEl.createEl('p', {});
     const refreshPreview = (): void => {
-      preview.textContent = `Preview (legend): ${legendInput.value.replace('{current_progress}', '0').replace('{total}', totalInput.value || '100')}`;
+      preview.textContent = `Preview (legend): ${legendInput.value
+        .split('{current_progress}')
+        .join('0')
+        .split('{total}')
+        .join(totalInput.value || '100')}`;
+      const wanted = nameInput.value.trim();
+      const matches =
+        wanted === ''
+          ? 0
+          : this.editor.getValue().split(`name: ${wanted}`).length - 1;
+      matchLine.textContent =
+        matches === 0
+          ? 'No bar with this name in this note yet.'
+          : `${matches} existing bar(s) named "${wanted}" in this note — inserting will de-duplicate with a numeric suffix.`;
     };
     // Modal does not extend Component (no registerDomEvent in the API),
     // so modal-internal listeners use addEventListener directly.
-    for (const input of [totalInput, legendInput]) {
+    for (const input of [nameInput, totalInput, legendInput]) {
       input.addEventListener('input', refreshPreview);
     }
     refreshPreview();
@@ -67,9 +81,20 @@ export class InsertBarModal extends Modal {
       cls: 'mod-cta',
     });
     insertButton.addEventListener('click', () => {
+      // De-duplicate against the note being edited (same guarantee as
+      // the one-command insert): never insert a second bar whose name
+      // silently shares an existing bar's persistence key.
+      const baseName =
+        nameInput.value.trim() === '' ? 'Progress' : nameInput.value.trim();
+      let name = baseName;
+      let suffix = 1;
+      const existing = this.editor.getValue();
+      while (existing.includes(`name: ${name}`)) {
+        suffix += 1;
+        name = `${baseName}${suffix}`;
+      }
       const block = buildBarBlock({
-        name:
-          nameInput.value.trim() === '' ? 'Progress' : nameInput.value.trim(),
+        name,
         total: Number.parseInt(totalInput.value, 10) || this.settings.total,
         increment: Number.parseInt(incrementInput.value, 10) || 10,
         legend: legendInput.value,
