@@ -17,17 +17,37 @@ import {
 /** In-memory DataAdapter fake recording every write for assertions. */
 function createFakeAdapter(initialContent?: string): MinimalDataAdapter & {
   written: string[];
+  remove: (path: string) => Promise<void>;
 } {
   const written: string[] = [];
+  const files = new Map<string, string>();
+  if (initialContent !== undefined) {
+    files.set(memoryFilePath('plugin-dir'), initialContent);
+  }
   return {
     written,
-    exists: () => Promise.resolve(initialContent !== undefined),
-    read: () => Promise.resolve(initialContent ?? ''),
-    write: (_path: string, data: string) => {
+    exists: (path: string) => Promise.resolve(files.has(path)),
+    read: (path: string) => Promise.resolve(files.get(path) ?? ''),
+    write: (path: string, data: string) => {
+      files.set(path, data);
       written.push(data);
       return Promise.resolve();
     },
+    remove: (path: string) => {
+      files.delete(path);
+      return Promise.resolve();
+    },
   };
+}
+
+/** Parse the memory file as it currently stands in the fake adapter. */
+async function readSaved(
+  adapter: MinimalDataAdapter & { written: string[] }
+): Promise<Record<string, Record<string, unknown>>> {
+  return JSON.parse(await adapter.read(memoryFilePath('plugin-dir'))) as Record<
+    string,
+    Record<string, unknown>
+  >;
 }
 
 describe('memoryFilePath', () => {
@@ -136,12 +156,9 @@ describe('ProgressMemoryStore', () => {
       progress: (current?.progress ?? 0) + 1,
     }));
 
-    expect(adapter.written).toHaveLength(1);
-    const saved = JSON.parse(adapter.written[0] ?? '{}') as Record<
-      string,
-      { date: string; progress: number }
-    >;
-    expect(saved['note.md-Water']).toEqual({
+    expect(adapter.written.length).toBeGreaterThan(0);
+    const saved = await readSaved(adapter);
+    expect(saved['note.md-Water']).toMatchObject({
       date: '2026-08-26',
       progress: 2,
     });
@@ -159,10 +176,7 @@ describe('ProgressMemoryStore', () => {
 
     await expect(store.pruneOldEntries('2026-08-26')).resolves.toBe(2);
 
-    const saved = JSON.parse(adapter.written[0] ?? '{}') as Record<
-      string,
-      unknown
-    >;
+    const saved = await readSaved(adapter);
     expect(Object.keys(saved)).toEqual(['keepMe']);
   });
 
@@ -180,13 +194,10 @@ describe('ProgressMemoryStore', () => {
 
     // Backfill yesterday: history grows, today's entry is untouched.
     await store.recordProgress('note.md-Water', '2026-08-25', 30);
-    let saved = JSON.parse(adapter.written[0] ?? '{}') as Record<
-      string,
-      { date: string; progress: number; history: Record<string, number> }
-    >;
-    expect(saved['note.md-Water']?.date).toBe('2026-08-26');
-    expect(saved['note.md-Water']?.progress).toBe(50);
-    expect(saved['note.md-Water']?.history).toEqual({
+    const saved = await readSaved(adapter);
+    expect(saved['note.md-Water']?.['date']).toBe('2026-08-26');
+    expect(saved['note.md-Water']?.['progress']).toBe(50);
+    expect(saved['note.md-Water']?.['history']).toEqual({
       '2026-08-25': 30,
       '2026-08-26': 50,
     });
@@ -205,10 +216,7 @@ describe('ProgressMemoryStore', () => {
     );
     const store = new ProgressMemoryStore(adapter, 'plugin-dir');
     await expect(store.pruneOldEntries('2026-08-26')).resolves.toBe(1);
-    const saved = JSON.parse(adapter.written[0] ?? '{}') as Record<
-      string,
-      unknown
-    >;
+    const saved = await readSaved(adapter);
     expect(Object.keys(saved)).toEqual(['withHistory']);
   });
 
@@ -237,6 +245,52 @@ describe('ProgressMemoryStore', () => {
     ]);
     const saved = JSON.parse(content ?? '{}') as Record<string, unknown>;
     expect(Object.keys(saved).sort()).toEqual(['note-A', 'note-B', 'note-C']);
+  });
+
+  it('aborts the write (preserving the file) when the read fails', async () => {
+    const original = JSON.stringify({
+      'note.md-Keep': { date: '2026-08-26', progress: 9 },
+    });
+    let stored: string | undefined = original;
+    const adapter: MinimalDataAdapter = {
+      exists: () => Promise.resolve(true),
+      read: () => Promise.reject(new Error('locked')),
+      write: (_path: string, data: string) => {
+        stored = data;
+        return Promise.resolve();
+      },
+    };
+    const store = new ProgressMemoryStore(adapter, 'plugin-dir');
+    await expect(
+      store.recordProgress('note.md-New', '2026-08-26', 1)
+    ).rejects.toThrow('could not be read');
+    expect(stored).toBe(original);
+  });
+
+  it('restores the previous content when write verification fails', async () => {
+    const original = JSON.stringify({
+      'note.md-Keep': { date: '2026-08-26', progress: 9 },
+    });
+    let stored: string | undefined = original;
+    let corruptNextWrite = true;
+    const adapter: MinimalDataAdapter = {
+      exists: () => Promise.resolve(stored !== undefined),
+      read: () => Promise.resolve(stored ?? ''),
+      write: (_path: string, data: string) => {
+        if (corruptNextWrite && data !== original) {
+          corruptNextWrite = false;
+          stored = '{"corrupted":true}';
+          return Promise.resolve();
+        }
+        stored = data;
+        return Promise.resolve();
+      },
+    };
+    const store = new ProgressMemoryStore(adapter, 'plugin-dir');
+    await expect(
+      store.recordProgress('note.md-New', '2026-08-26', 1)
+    ).rejects.toThrow('verification');
+    expect(JSON.parse(stored ?? '{}')).toEqual(JSON.parse(original));
   });
 
   it('pruneOldEntries does not rewrite the file when nothing changed', async () => {

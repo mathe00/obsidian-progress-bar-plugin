@@ -188,10 +188,43 @@ export class ProgressBar extends MarkdownRenderChild {
   private dragging = false;
 
   /**
-   * Live registry for {perfect}: notePath -> barName -> display %.
-   * Updated on load and every change; entries removed on unload.
+   * Live registry for {perfect}: notePath -> instanceId -> entry.
+   * Instance-keyed (duplicate bar names in one note cannot collide
+   * or delete a live sibling). Updated on load/every change, entries
+   * removed on unload; peers refresh their {perfect} legend so
+   * completing the last bar updates siblings immediately (G7).
    */
-  private static readonly registry = new Map<string, Map<string, number>>();
+  private static nextInstanceId = 0;
+  /** Live instances, for source-change refresh (metadataCache events). */
+  private static readonly instances = new Set<ProgressBar>();
+
+  /** Re-derive every derived bar reading from `sourcePath`. */
+  static refreshDerivedFor(sourcePath: string): void {
+    for (const bar of ProgressBar.instances) {
+      if (bar.sourceNotePath === sourcePath) {
+        void bar.refreshDerived();
+      }
+    }
+  }
+
+  /** Reload all derived bars (rename: paths changed under them). */
+  static refreshAllDerived(): void {
+    for (const bar of ProgressBar.instances) {
+      void bar.refreshDerived();
+    }
+  }
+
+  /** Repaint theme-dependent colors on every live bar (css-change). */
+  static refreshAllColors(): void {
+    for (const bar of ProgressBar.instances) {
+      bar.refreshColors();
+    }
+  }
+  private static readonly registry = new Map<
+    string,
+    Map<number, { pct: number; minimum: boolean; component: ProgressBar }>
+  >();
+  private readonly instanceId = ++ProgressBar.nextInstanceId;
   /** Total actually used for percentages (tasks mode: live count). */
   private effectiveTotal: number;
   /** Recorded day history (today merged in-memory on change). */
@@ -247,6 +280,7 @@ export class ProgressBar extends MarkdownRenderChild {
       this.options.total
     );
     this.updateRegistry();
+    ProgressBar.instances.add(this);
     this.render();
     this.registerEvents();
   }
@@ -277,16 +311,51 @@ export class ProgressBar extends MarkdownRenderChild {
   }
 
   private updateRegistry(): void {
-    let byName = ProgressBar.registry.get(this.notePath);
-    if (byName === undefined) {
-      byName = new Map();
-      ProgressBar.registry.set(this.notePath, byName);
+    let byId = ProgressBar.registry.get(this.notePath);
+    if (byId === undefined) {
+      byId = new Map();
+      ProgressBar.registry.set(this.notePath, byId);
     }
-    byName.set(this.options.name, this.displayPercent());
+    byId.set(this.instanceId, {
+      pct: this.displayPercent(),
+      minimum: this.options.minimum,
+      component: this,
+    });
+    // Refresh siblings' {perfect} legends now, not on their next change.
+    for (const peer of byId.values()) {
+      if (peer.component !== this) {
+        peer.component.updateLegend();
+      }
+    }
   }
 
   override onunload(): void {
-    ProgressBar.registry.get(this.notePath)?.delete(this.options.name);
+    ProgressBar.registry.get(this.notePath)?.delete(this.instanceId);
+    ProgressBar.instances.delete(this);
+  }
+
+  /** Recompute a derived bar after its source note changed. */
+  async refreshDerived(): Promise<void> {
+    if (!this.isDerived) {
+      return;
+    }
+    const value = await this.loadDerivedProgress();
+    this.progress = clampToTotal(value, this.effectiveTotal);
+    this.updateRegistry();
+    this.applyFill();
+    this.renderHistory();
+  }
+
+  /** Repaint track/fill/history colors after a theme change. */
+  refreshColors(): void {
+    const colors = this.effectiveColors();
+    if (this.trackEl !== null) {
+      this.trackEl.style.backgroundColor = colors.track;
+    }
+    if (this.fillEl !== null) {
+      this.fillEl.style.backgroundColor = colors.fill;
+    }
+    this.renderHistory();
   }
 
   /**
@@ -333,6 +402,11 @@ export class ProgressBar extends MarkdownRenderChild {
           options.taskFilter,
           options.doneChars
         );
+        if (counts.total === 0) {
+          this.runtimeWarnings.push(
+            `no tasks found${options.taskFilter !== '' ? ` matching "${options.taskFilter}"` : ''} in ${this.sourceNotePath}`
+          );
+        }
         this.effectiveTotal = counts.total > 0 ? counts.total : options.total;
         derived = counts.done;
         break;
@@ -377,6 +451,8 @@ export class ProgressBar extends MarkdownRenderChild {
         graceDays: options.graceDays,
         total: this.effectiveTotal,
         cadence: options.cadence,
+        invert: options.invert,
+        sourceMode: options.sourceMode,
       }
     );
     this.history = recordHistoryValue(this.history, this.persistDate, clamped);
@@ -593,12 +669,14 @@ export class ProgressBar extends MarkdownRenderChild {
         cell.style.width = '10px';
         cell.style.height = '10px';
         cell.style.backgroundColor = fillColor;
+        const rawPct = percentOf(value ?? 0, this.effectiveTotal);
+        const completionPct = this.options.invert ? 100 - rawPct : rawPct;
         cell.style.opacity =
           value === undefined
             ? '0.12'
             : value === -1
               ? '0.35'
-              : `${0.25 + 0.75 * (percentOf(value, this.effectiveTotal) / 100)}`;
+              : `${0.25 + 0.75 * (completionPct / 100)}`;
         wrap.appendChild(cell);
       }
     } else {
@@ -623,12 +701,13 @@ export class ProgressBar extends MarkdownRenderChild {
         bar.style.backgroundColor = fillColor;
         bar.style.opacity =
           value === undefined ? '0.15' : value === -1 ? '0.35' : '0.85';
+        const rawChartPct = percentOf(
+          value !== undefined && value >= 0 ? value : 0,
+          this.effectiveTotal
+        );
         bar.style.height = `${Math.max(
           4,
-          percentOf(
-            value !== undefined && value >= 0 ? value : 0,
-            this.effectiveTotal
-          )
+          this.options.invert ? 100 - rawChartPct : rawChartPct
         )}%`;
         wrap.appendChild(bar);
       }
@@ -651,15 +730,20 @@ export class ProgressBar extends MarkdownRenderChild {
       return;
     }
     const recorded = paused ? -1 : clampToTotal(v, this.effectiveTotal);
+    // Weekly bars key history by Monday: normalize the picked date so
+    // the value lands where rendering/streak actually look (R2 thesis).
+    const dateKey = this.options.cadence === 'weekly' ? weekKeyOf(d) : d;
     void this.host.memory
-      .recordProgress(this.memoryKey, d, recorded, {
+      .recordProgress(this.memoryKey, dateKey, recorded, {
         graceDays: this.options.graceDays,
         total: this.effectiveTotal,
         cadence: this.options.cadence,
+        invert: this.options.invert,
+        sourceMode: this.options.sourceMode,
       })
       .then(() => {
-        this.history = recordHistoryValue(this.history, d, recorded);
-        if (d === todayISO() && !this.isDerived && !paused) {
+        this.history = recordHistoryValue(this.history, dateKey, recorded);
+        if (dateKey === this.persistDate && !this.isDerived && !paused) {
           this.setProgress(recorded);
         } else {
           this.renderHistory();
@@ -791,7 +875,9 @@ export class ProgressBar extends MarkdownRenderChild {
       mergedHistory,
       this.options.cadence === 'weekly' ? weekKeyOf(today) : today,
       this.options.graceDays,
-      this.options.cadence === 'weekly' ? 7 : 1
+      this.options.cadence === 'weekly' ? 7 : 1,
+      this.options.invert,
+      this.effectiveTotal
     );
     const expected = paceFraction(
       this.options.startDate,
@@ -799,10 +885,11 @@ export class ProgressBar extends MarkdownRenderChild {
       new Date()
     );
     const peers = ProgressBar.registry.get(this.notePath);
+    const peerValues = peers === undefined ? [] : [...peers.values()];
+    const minimumPeers = peerValues.filter((p) => p.minimum);
+    const relevant = minimumPeers.length > 0 ? minimumPeers : peerValues;
     const perfect =
-      peers !== undefined &&
-      peers.size > 0 &&
-      [...peers.values()].every((pct) => pct >= 100)
+      relevant.length > 0 && relevant.every((p) => p.pct >= 100)
         ? 'perfect day'
         : '';
     const fmtTrend = (n: number): string => (n > 0 ? `+${n}%` : `${n}%`);
@@ -810,9 +897,7 @@ export class ProgressBar extends MarkdownRenderChild {
       .split('{streak}')
       .join(`${streak}`)
       .split('{pace}')
-      .join(
-        paceLabel(percentOf(this.progress, this.effectiveTotal) / 100, expected)
-      )
+      .join(paceLabel(this.displayPercent() / 100, expected))
       .split('{eta}')
       .join(
         this.options.invert
@@ -834,9 +919,29 @@ export class ProgressBar extends MarkdownRenderChild {
         )
       )
       .split('{trend7}')
-      .join(fmtTrend(trendDelta(mergedHistory, today, 7, this.effectiveTotal)))
+      .join(
+        fmtTrend(
+          trendDelta(
+            mergedHistory,
+            today,
+            7,
+            this.effectiveTotal,
+            this.options.cadence === 'weekly' ? 7 : 1
+          )
+        )
+      )
       .split('{trend30}')
-      .join(fmtTrend(trendDelta(mergedHistory, today, 30, this.effectiveTotal)))
+      .join(
+        fmtTrend(
+          trendDelta(
+            mergedHistory,
+            today,
+            30,
+            this.effectiveTotal,
+            this.options.cadence === 'weekly' ? 7 : 1
+          )
+        )
+      )
       .split('{perfect}')
       .join(perfect);
     this.legendEl.innerText = rendered;
@@ -876,6 +981,11 @@ export class ProgressBar extends MarkdownRenderChild {
       this.trackEl,
       'pointerdown',
       (event: PointerEvent) => {
+        // Gear presses belong to the gear (dialectic G6): no drag
+        // origin, no long-press timer from inside the button.
+        if ((event.target as HTMLElement).closest?.('[data-gear-button]')) {
+          return;
+        }
         this.dragStartX = event.clientX;
         this.dragging = false;
         if (!this.host.settings.enableResetOnRightClick) {
@@ -896,6 +1006,9 @@ export class ProgressBar extends MarkdownRenderChild {
       this.trackEl,
       'pointermove',
       (event: PointerEvent) => {
+        if ((event.target as HTMLElement).closest?.('[data-gear-button]')) {
+          return;
+        }
         if (
           this.dragStartX === null ||
           this.isDerived ||
@@ -950,6 +1063,12 @@ export class ProgressBar extends MarkdownRenderChild {
     // arrows step by `increment`, Enter/Space step forward, Home/End
     // jump to the bounds. preventDefault stops page scroll on Space.
     this.registerDomEvent(this.trackEl, 'keydown', (event: KeyboardEvent) => {
+      // Keys pressed while focus is on the gear button (nested inside
+      // the slider) must activate the BUTTON, not bubble into slider
+      // stepping — Enter/Space open the modal, arrows stay inert (G6).
+      if (event.target !== this.trackEl) {
+        return;
+      }
       const step = this.options.increment;
       switch (event.key) {
         case 'ArrowRight':
@@ -1086,6 +1205,8 @@ export class ProgressBar extends MarkdownRenderChild {
         graceDays: this.options.graceDays,
         total: this.effectiveTotal,
         cadence: this.options.cadence,
+        invert: this.options.invert,
+        sourceMode: this.options.sourceMode,
       })
       .then(() => {
         this.host.onProgressRecorded?.();

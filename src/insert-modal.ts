@@ -10,6 +10,15 @@ import { Modal, type App, type Editor } from 'obsidian';
 import { buildBarBlock } from './utils';
 import { type PluginSettings } from './types';
 
+/** Count bars named `name` in note text (tolerant to `name:X` spacing). */
+function countNamedBars(content: string, name: string): number {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const matches = content.match(
+    new RegExp(`name\\s*:\\s*${escaped}(?=\\s|$)`, 'gm')
+  );
+  return matches === null ? 0 : matches.length;
+}
+
 export class InsertBarModal extends Modal {
   constructor(
     app: App,
@@ -61,9 +70,7 @@ export class InsertBarModal extends Modal {
         .join(totalInput.value || '100')}`;
       const wanted = nameInput.value.trim();
       const matches =
-        wanted === ''
-          ? 0
-          : this.editor.getValue().split(`name: ${wanted}`).length - 1;
+        wanted === '' ? 0 : countNamedBars(this.editor.getValue(), wanted);
       matchLine.textContent =
         matches === 0
           ? 'No bar with this name in this note yet.'
@@ -89,14 +96,16 @@ export class InsertBarModal extends Modal {
       let name = baseName;
       let suffix = 1;
       const existing = this.editor.getValue();
-      while (existing.includes(`name: ${name}`)) {
+      while (countNamedBars(existing, name) > 0) {
         suffix += 1;
         name = `${baseName}${suffix}`;
       }
+      const parsedTotal = Number.parseInt(totalInput.value, 10);
+      const parsedIncrement = Number.parseInt(incrementInput.value, 10);
       const block = buildBarBlock({
         name,
-        total: Number.parseInt(totalInput.value, 10) || this.settings.total,
-        increment: Number.parseInt(incrementInput.value, 10) || 10,
+        total: parsedTotal > 0 ? parsedTotal : this.settings.total,
+        increment: parsedIncrement > 0 ? parsedIncrement : 10,
         legend: legendInput.value,
         color: this.settings.barColor,
         animation: this.settings.animation,

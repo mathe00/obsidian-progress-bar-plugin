@@ -98,6 +98,19 @@ export class Modal {
   }
 }
 
+/** Minimal `BasesView` stand-in: only what subclassing needs at import. */
+export class BasesView {
+  type = '';
+  app: unknown;
+  data: unknown;
+  constructor(controller?: unknown) {
+    this.app = controller;
+  }
+  onDataUpdated(): void {
+    return;
+  }
+}
+
 /** Minimal base class mirroring Obsidian's MarkdownRenderChild lifecycle API. */
 export class MarkdownRenderChild {
   constructor(public readonly containerEl: HTMLElement) {}

@@ -245,6 +245,7 @@ const KNOWN_OPTION_KEYS: ReadonlySet<string> = new Set([
   'writeTo',
   'doneChars',
   'valueMap',
+  'minimum',
 ]);
 
 export function resolveBarOptions(
@@ -464,6 +465,7 @@ export function resolveBarOptions(
     writeProgressTo: raw['writeTo'] ?? '',
     doneChars: raw['doneChars'] ?? 'xX',
     valueMapRaw: raw['valueMap'] ?? '',
+    minimum: raw['minimum'] === 'true',
     warnings,
   };
 }
@@ -603,7 +605,10 @@ export function streakWithGrace(
   todayISOValue: string,
   graceDays: number,
   /** Day step between keys (1 daily, 7 weekly cadence). */
-  stepDays = 1
+  stepDays = 1,
+  /** Inverted goals: a day counts when value < total (progress made). */
+  invert = false,
+  total?: number
 ): number {
   const [y, m, d] = todayISOValue.split('-').map(Number);
   if (y === undefined || m === undefined || d === undefined) {
@@ -616,9 +621,16 @@ export function streakWithGrace(
   for (let i = 0; i < limit; i++) {
     const key = todayISO(cursor);
     const value = history[key];
+    const active =
+      value !== undefined &&
+      (invert
+        ? total !== undefined
+          ? value < total
+          : value === 0
+        : value > 0);
     if (value === -1) {
       // Paused day: neither counts nor consumes grace.
-    } else if (value !== undefined && value > 0) {
+    } else if (active) {
       streak += 1;
     } else if (i === 0) {
       // Today not recorded yet: the streak may still end yesterday.
@@ -753,12 +765,13 @@ export function weekKeyOf(dateISO: string): string {
   return todayISO(addDays(date, -mondayOffset));
 }
 
-/** Mean of recorded (>=0) values in the `windowDays` ending at offset. */
+/** Mean of recorded (>=0) values in the `windowSteps` ending at offset. */
 function windowMean(
   history: Record<string, number>,
   endOffset: number,
-  windowDays: number,
-  todayISOValue: string
+  windowSteps: number,
+  todayISOValue: string,
+  stepDays = 1
 ): number | undefined {
   const [y, m, d] = todayISOValue.split('-').map(Number);
   if (y === undefined || m === undefined || d === undefined) {
@@ -767,8 +780,8 @@ function windowMean(
   const base = new Date(y, m - 1, d);
   let sum = 0;
   let count = 0;
-  for (let i = 0; i < windowDays; i++) {
-    const value = history[todayISO(addDays(base, -(endOffset + i)))];
+  for (let i = 0; i < windowSteps; i++) {
+    const value = history[todayISO(addDays(base, -(endOffset + i) * stepDays))];
     if (value !== undefined && value >= 0) {
       sum += value;
       count += 1;
@@ -784,14 +797,21 @@ function windowMean(
 export function trendDelta(
   history: Record<string, number>,
   todayISOValue: string,
-  windowDays: number,
-  total: number
+  windowSteps: number,
+  total: number,
+  stepDays = 1
 ): number {
-  if (total <= 0 || windowDays <= 0) {
+  if (total <= 0 || windowSteps <= 0) {
     return 0;
   }
-  const current = windowMean(history, 0, windowDays, todayISOValue);
-  const previous = windowMean(history, windowDays, windowDays, todayISOValue);
+  const current = windowMean(history, 0, windowSteps, todayISOValue, stepDays);
+  const previous = windowMean(
+    history,
+    windowSteps,
+    windowSteps,
+    todayISOValue,
+    stepDays
+  );
   if (current === undefined || previous === undefined) {
     return 0;
   }

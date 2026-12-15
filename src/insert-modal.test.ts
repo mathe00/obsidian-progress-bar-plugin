@@ -79,6 +79,16 @@ describe('InsertBarModal', () => {
     expect(block).toContain('name: Progress');
   });
 
+  it('falls back to settings defaults for negative total/increment', () => {
+    const { editor, field, insertButton } = renderModal();
+    field('Total (100% value)').value = '-5';
+    field('Increment per click').value = '0';
+    insertButton().dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    const block = String(editor.replaceSelection.mock.calls[0]?.[0] ?? '');
+    expect(block).toContain('total: 100');
+    expect(block).toContain('increment: 10');
+  });
+
   it('closes after inserting', () => {
     const { modal, insertButton } = renderModal();
     insertButton().dispatchEvent(new MouseEvent('click', { bubbles: true }));

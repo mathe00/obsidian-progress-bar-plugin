@@ -141,6 +141,8 @@ describe('ProgressBar', () => {
       graceDays: 0,
       total: 3000,
       cadence: 'daily',
+      invert: false,
+      sourceMode: 'manual',
     });
   });
 
@@ -700,6 +702,28 @@ describe('ProgressBar', () => {
     expect(saved['notes/today.md-Weekly']?.cadence).toBe('weekly');
   });
 
+  it('weekly bars accumulate across clicks and reloads within the week', async () => {
+    const { host } = createHost();
+    const first = await mount(
+      'name: WeeklyReload\ncadence: weekly\ntotal: 100\nincrement: 10',
+      host,
+      'notes/weekly-reload.md'
+    );
+    const firstTrack = queryFill(first.containerEl).trackEl;
+    firstTrack.dispatchEvent(new MouseEvent('click', { button: 0 }));
+    await flush();
+    firstTrack.dispatchEvent(new MouseEvent('click', { button: 0 }));
+    await flush();
+
+    const second = await mount(
+      'name: WeeklyReload\ncadence: weekly\ntotal: 100\nincrement: 10',
+      host,
+      'notes/weekly-reload.md'
+    );
+    const { fillEl } = queryFill(second.containerEl);
+    expect(fillEl.style.width).toBe('20%');
+  });
+
   it('renders history cells as display-only divs with a gear path', async () => {
     const { host } = createHost({ withApp: true });
     const { containerEl } = await mount(
@@ -814,6 +838,27 @@ describe('ProgressBar', () => {
     expect(legendEl.innerText).toMatch(/eta \d{4}-\d{2}-\d{2}/);
     expect(legendEl.innerText).toMatch(/\d+\/day/);
     expect(legendEl.innerText).not.toContain('{trend7}');
+  });
+
+  it('does not step the slider when keys are pressed on the gear button', async () => {
+    const { host } = createHost({ withApp: true });
+    const { containerEl } = await mount(
+      'name: GearKeys\ntotal: 100\nincrement: 10\ninitialProgress: 20',
+      host
+    );
+    const { fillEl } = queryFill(containerEl);
+    const gear = containerEl.querySelector<HTMLElement>('[data-gear-button]');
+    expect(gear).not.toBeNull();
+    gear?.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
+    );
+    await flush();
+    expect(fillEl.style.width).toBe('20%');
+    gear?.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })
+    );
+    await flush();
+    expect(fillEl.style.width).toBe('20%');
   });
 
   it('uses dark color overrides when the system prefers dark', async () => {

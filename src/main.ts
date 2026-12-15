@@ -6,17 +6,25 @@
  * settings tab. Rendering and persistence live in their own modules.
  */
 
-import { Notice, Plugin, TFile } from 'obsidian';
+import {
+  Notice,
+  Plugin,
+  TFile,
+  type BasesViewRegistration,
+  type CliData,
+} from 'obsidian';
 import { ProgressBar, type ProgressBarHost } from './progress-bar';
 import { ProgressMemoryStore } from './memory';
 import { ProgressBarSettingTab } from './settings';
 import { InsertBarModal } from './insert-modal';
 import { SentenceLogModal } from './sentence-modal';
+import { ProgressBasesView } from './bases-view';
 import { normalizePluginSettings } from './types';
 import {
   buildBarBlock,
   parseBarGroup,
   parseSentenceLog,
+  resolveBarOptions,
   sanitizeBarName,
   streakWithGrace,
   todayISO,
@@ -143,6 +151,102 @@ export default class ProgressBarsPlugin
       },
     });
 
+    // Optional platform surfaces, feature-detected for older Obsidian:
+    // a custom Bases view (returns false when Bases is disabled) and
+    // CLI handlers (1.12.2+) routed through the same bounded paths.
+    const optionalHost = this as unknown as {
+      registerBasesView?: (
+        viewId: string,
+        registration: BasesViewRegistration
+      ) => boolean;
+      registerCliHandler?: (
+        command: string,
+        description: string,
+        flags: Record<
+          string,
+          { value?: string; description: string; required?: boolean }
+        > | null,
+        handler: (params: CliData) => string | Promise<string>
+      ) => void;
+    };
+    if (typeof optionalHost.registerBasesView === 'function') {
+      optionalHost.registerBasesView.call(
+        this,
+        'interactive-progress-bar:bars',
+        {
+          name: 'Progress Bars',
+          icon: 'gauge',
+          factory: (controller, containerEl) =>
+            new ProgressBasesView(controller, containerEl),
+          options: () => [
+            {
+              type: 'property',
+              key: 'doneProperty',
+              displayName: 'Done property',
+            },
+            {
+              type: 'property',
+              key: 'totalProperty',
+              displayName: 'Total property (100 if unset)',
+            },
+          ],
+        }
+      );
+    }
+    if (typeof optionalHost.registerCliHandler === 'function') {
+      try {
+        optionalHost.registerCliHandler.call(
+          this,
+          'interactive-progress-bar-plugin:log',
+          'Log progress to a named bar (same bounded path as the sentence command)',
+          {
+            name: {
+              value: '<bar name>',
+              description: 'Bar name',
+              required: true,
+            },
+            amount: { value: '<amount>', description: 'Amount to add' },
+            value: { value: '<value>', description: 'Exact value to set' },
+            done: { description: 'Complete the bar' },
+          },
+          async (params) => {
+            const name = String(params['name'] ?? '');
+            const sentence =
+              params['done'] !== undefined
+                ? `${name} done`
+                : params['value'] !== undefined
+                  ? `${name} = ${String(params['value'])}`
+                  : `${name} +${String(params['amount'] ?? '0')}`;
+            await this.logSentence(sentence);
+            return `Logged via CLI: ${sentence} (see Obsidian notice)`;
+          }
+        );
+      } catch (error) {
+        console.error(
+          '[progress-bar-plugin] CLI handler registration failed:',
+          error
+        );
+      }
+    }
+
+    // Live refresh (SOTA wave 3): derived bars follow their source
+    // notes, and colors follow theme changes — no stale projections.
+    this.registerEvent(
+      this.app.metadataCache.on('changed', (file) => {
+        ProgressBar.refreshDerivedFor(file.path);
+      })
+    );
+    this.registerEvent(
+      this.app.vault.on('rename', () => {
+        ProgressBar.refreshAllDerived();
+      })
+    );
+    this.registerEvent(
+      this.app.workspace.on('css-change', () => {
+        ProgressBar.refreshAllColors();
+      })
+    );
+
     // Daily reset: drop entries not stamped with today's date.
     await this.memory.pruneOldEntries();
   }
@@ -215,7 +319,7 @@ export default class ProgressBarsPlugin
         if (value === undefined || value < 0) {
           continue;
         }
-        sum += (value / total) * 100;
+        sum += ((entry.invert ? total - value : value) / total) * 100;
         counted += 1;
       }
       this.statusBarEl.setText(
@@ -245,38 +349,113 @@ export default class ProgressBarsPlugin
     const matches = Object.keys(data).filter((key) =>
       key.toLowerCase().endsWith(`-${wanted}`)
     );
-    if (matches.length !== 1) {
+    // Resolve the bar's static options: from its memory snapshot when
+    // present, else by scanning vault notes for a matching block —
+    // a never-clicked manual bar must still be loggable (G5).
+    let key: string;
+    let entry = matches.length === 1 ? data[matches[0] as string] : undefined;
+    let vaultTotal: number | undefined;
+    let vaultInitial = 0;
+    if (matches.length > 1) {
       new Notice(
-        matches.length === 0
-          ? `No bar named "${parsed.name}" in progress memory yet`
-          : `Ambiguous name "${parsed.name}" matches ${matches.length} bars — open one and log there`
+        `Ambiguous name "${parsed.name}" matches ${matches.length} bars — open one and log there`
       );
       return;
     }
-    const key = matches[0] as string;
-    const entry = data[key];
+    if (matches.length === 1) {
+      key = matches[0] as string;
+    } else {
+      const found: {
+        path: string;
+        total: number;
+        cadence: 'daily' | 'weekly';
+        invert: boolean;
+        sourceMode: string;
+        graceDays: number;
+        initial: number;
+      }[] = [];
+      for (const file of this.app.vault.getMarkdownFiles()) {
+        let content = '';
+        try {
+          content = await this.app.vault.adapter.read(file.path);
+        } catch {
+          continue;
+        }
+        for (const fence of content.matchAll(
+          /```progress-bar\n([\s\S]*?)```/g
+        )) {
+          const resolved = resolveBarOptions(fence[1] ?? '', this.settings);
+          if (resolved.name.toLowerCase() === wanted) {
+            found.push({
+              path: file.path,
+              total: resolved.total,
+              cadence: resolved.cadence,
+              invert: resolved.invert,
+              sourceMode: resolved.sourceMode,
+              graceDays: resolved.graceDays,
+              initial: resolved.initialProgress,
+            });
+          }
+        }
+        if (found.length > 1) break;
+      }
+      if (found.length !== 1) {
+        new Notice(
+          found.length === 0
+            ? `No bar named "${parsed.name}" in this vault`
+            : `Ambiguous name "${parsed.name}" matches ${found.length} bars — open one and log there`
+        );
+        return;
+      }
+      const hit = found[0] as (typeof found)[0];
+      key = `${hit.path}-${wanted}`;
+      vaultTotal = hit.total;
+      vaultInitial = hit.initial;
+      entry = {
+        date: '',
+        progress: hit.initial,
+        graceDays: hit.graceDays,
+        total: hit.total,
+        cadence: hit.cadence,
+        invert: hit.invert,
+        sourceMode: hit.sourceMode as 'manual',
+      };
+    }
+    if (entry?.sourceMode !== undefined && entry.sourceMode !== 'manual') {
+      new Notice(
+        `"${parsed.name}" is a derived (read-only) bar — log against its source instead`
+      );
+      return;
+    }
     const today = todayISO();
     const dateKey = entry?.cadence === 'weekly' ? weekKeyOf(today) : today;
     const current =
       entry?.history?.[dateKey] ??
-      (entry?.date === dateKey ? entry.progress : 0);
-    const total = entry?.total ?? this.settings.total;
-    const next =
+      (entry?.date === dateKey ? entry.progress : vaultInitial);
+    const total = entry?.total ?? vaultTotal ?? this.settings.total;
+    const invert = entry?.invert ?? false;
+    const rawNext =
       parsed.kind === 'add'
-        ? current + parsed.amount
+        ? current + (invert ? -parsed.amount : parsed.amount)
         : parsed.kind === 'set'
           ? parsed.amount
-          : total;
-    const meta: {
-      graceDays?: number;
-      total?: number;
-      cadence?: 'daily' | 'weekly';
-    } = {
-      total,
-    };
-    if (entry?.graceDays !== undefined) meta.graceDays = entry.graceDays;
-    if (entry?.cadence !== undefined) meta.cadence = entry.cadence;
-    await this.memory.recordProgress(key, dateKey, next, meta);
+          : invert
+            ? 0
+            : total;
+    const next = Math.min(total, Math.max(0, rawNext));
+    try {
+      await this.memory.recordProgress(key, dateKey, next, {
+        graceDays: entry?.graceDays ?? this.settings.graceDays,
+        total,
+        cadence: entry?.cadence ?? 'daily',
+        invert,
+        sourceMode: 'manual',
+      });
+    } catch (error) {
+      console.error('[progress-bar-plugin] Sentence log failed:', error);
+      new Notice('Could not save — progress was not logged (see console)');
+      return;
+    }
     new Notice(`Logged ${next} for ${parsed.name}`);
     void this.updateStatusBar();
   }
@@ -306,9 +485,11 @@ export default class ProgressBarsPlugin
         // exported streak matches the legend streak (dialectic M7).
         const streak = streakWithGrace(
           history,
-          today,
+          entry.cadence === 'weekly' ? weekKeyOf(today) : today,
           entry.graceDays ?? this.settings.graceDays,
-          entry.cadence === 'weekly' ? 7 : 1
+          entry.cadence === 'weekly' ? 7 : 1,
+          entry.invert ?? false,
+          entry.total
         );
         const last7: string[] = [];
         for (let offset = 6; offset >= 0; offset--) {
@@ -316,8 +497,9 @@ export default class ProgressBarsPlugin
           d.setDate(d.getDate() - offset);
           last7.push(`${history[todayISO(d)] ?? '·'}`);
         }
+        const todayKey = entry.cadence === 'weekly' ? weekKeyOf(today) : today;
         const todayValue =
-          history[today] ?? (entry.date === today ? entry.progress : '·');
+          history[todayKey] ?? (entry.date === todayKey ? entry.progress : '·');
         // Year-review aggregates over the whole recorded history.
         let activeDays = 0;
         let bestDay = 0;
@@ -330,10 +512,12 @@ export default class ProgressBarsPlugin
             activeDays += 1;
             if (value > bestDay) bestDay = value;
             const time = Date.parse(`${day}T00:00:00`);
+            const stepMs =
+              (entry.cadence === 'weekly' ? 7 : 1) * 24 * 60 * 60 * 1000;
             run =
               Number.isFinite(time) &&
               Number.isFinite(previousTime) &&
-              time - previousTime === 24 * 60 * 60 * 1000
+              Math.abs(time - previousTime - stepMs) < 2 * 60 * 60 * 1000
                 ? run + 1
                 : 1;
             if (run > bestStreak) bestStreak = run;
@@ -357,11 +541,11 @@ export default class ProgressBarsPlugin
         rows.length > 0 &&
         rows.every((r) => {
           const entry = data[r.key];
-          return (
-            entry?.total !== undefined &&
-            typeof r.todayValue === 'number' &&
-            r.todayValue >= entry.total
-          );
+          if (entry?.total === undefined || typeof r.todayValue !== 'number') {
+            return false;
+          }
+          // Inverted goals complete at 0, not at total (dialectic G4).
+          return entry.invert ? r.todayValue <= 0 : r.todayValue >= entry.total;
         });
       const lines = [
         '# Progress History Export',
@@ -411,6 +595,25 @@ export default class ProgressBarsPlugin
         '</body></html>',
       ].join('\n');
       await this.app.vault.adapter.write('Progress History Export.html', html);
+      // Machine-readable snapshot for home-screen widgets/scripts:
+      // rewritten on every export with the generation date attached
+      // so consumers can label stale files instead of trusting them.
+      await this.app.vault.adapter.write(
+        'progress-widget.json',
+        JSON.stringify(
+          {
+            generatedAt: today,
+            perfectToday,
+            bars: rows.map((r) => ({
+              bar: r.key,
+              today: typeof r.todayValue === 'number' ? r.todayValue : null,
+              streak: r.streak,
+            })),
+          },
+          null,
+          2
+        )
+      );
       new Notice(
         `Exported ${rows.length} bars to Progress History Export.md/.html`
       );

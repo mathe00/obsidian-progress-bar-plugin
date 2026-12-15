@@ -213,6 +213,8 @@ export interface ResolvedBarOptions {
   doneChars: string;
   /** Raw `valueMap: ⭐=1,ok=2` mapping for property values. */
   valueMapRaw: string;
+  /** Minimum-set member: {perfect} counts only minimum bars when any exist. */
+  minimum: boolean;
   /**
    * Human-readable problems found in the code block (unknown options,
    * invalid numeric values…), rendered inline under the bar instead of
@@ -239,6 +241,10 @@ export interface MemoryEntry {
   total?: number;
   /** Per-bar cadence snapshot (weekly keys are Monday dates). */
   cadence?: BarCadence;
+  /** Per-bar invert snapshot (sentence/MCP writers need it to sign). */
+  invert?: boolean;
+  /** Per-bar source snapshot (external writers refuse derived bars). */
+  sourceMode?: BarSourceMode;
 }
 
 /** Shape of `progressBarMemory.json`: keyed by `<notePath>-<barName>`. */

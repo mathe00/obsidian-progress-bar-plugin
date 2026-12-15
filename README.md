@@ -264,7 +264,7 @@ Every value change is recorded per local day (bar clicks, keyboard steps, resets
 
 ### Pace
 
-With `startDate` and `deadline`, a marker on the track shows where progress should be today, and `{pace}` renders as `ahead by N%`, `behind by N%`, or `on pace`. Related legend terms: `{perDay}` (amount still needed per day to finish by the deadline), `{eta}` (projected completion date from your recent daily gain rate), `{trend7}` / `{trend30}` (momentum vs the previous window, in percentage points), and `{perfect}` (`perfect day` when every bar in the note is at 100 %):
+With `startDate` and `deadline`, a marker on the track shows where progress should be today, and `{pace}` renders as `ahead by N%`, `behind by N%`, or `on pace`. Related legend terms: `{perDay}` (amount still needed per day to finish by the deadline), `{eta}` (projected completion date from your recent daily gain rate), `{trend7}` / `{trend30}` (momentum vs the previous window, in percentage points), and `{perfect}` (`perfect day` when every bar in the note is at 100 % — or only the `minimum: true` bars, when any exist, so a small core set defines your minimum day):
 
 ```progress-bar
 name: Thesis
@@ -309,7 +309,7 @@ Tools: `list_bars`, `log_progress` (add/set/done for today), `export_history`. T
 
 ### Export
 
-**Export progress history (Markdown)** (command palette) writes `Progress History Export.md` **and** `Progress History Export.html` (self-contained, print-ready) at your vault root: every bar with today's value, its streak, the last seven days, a perfect-day verdict, and a year summary (active days, best day, best streak per bar). Read-only — like every command in this plugin, nothing deletes bars or history; writes are limited to inserting bars and recording values.
+**Export progress history (Markdown)** (command palette) writes `Progress History Export.md` **and** `Progress History Export.html` (self-contained, print-ready — use your browser's Print → Save as PDF for a PDF copy) at your vault root: every bar with today's value, its streak, the last seven days, a perfect-day verdict, and a year summary (active days, best day, best streak per bar). It also refreshes `progress-widget.json` at the vault root (today's values + streaks + generation date) for home-screen widgets and scripts to consume. Read-only — like every command in this plugin, nothing deletes bars or history; writes are limited to inserting bars and recording values.
 
 ### Recipes: Bases and Dataview
 
@@ -320,6 +320,8 @@ if(total > 0, min(done / total * 100, 100).round(), null)
 ```
 
 Pair it with a text bar formula for display and keep the numeric one for sorting/filtering. Dataview users can read the same frontmatter properties this plugin writes via `writeTo`.
+
+Prefer a real bar widget? This plugin registers a custom Bases view, **Progress Bars**: point its *Done property* and *Total property* options at your numeric properties and every row renders a labelled bar (percentages are clamped, `total = 0` renders empty instead of NaN). Create a `.base` file, switch the view type to **Progress Bars**, and pick the two properties.
 
 <a id="architecture"></a>
 
@@ -363,7 +365,8 @@ Generated files (`main.js`, `styles.css`) are build outputs — edit `src/**` an
 ## ⚠️ Known Limitations
 
 - **Derived bars are read-only projections.** `source: time/tasks/property` bars compute their value live and ignore clicks and resets; edit the source (note checkboxes, frontmatter, or the date) to change them. Manual bars are the writable ones. Backfilling past days still works on derived bars; today does not (it would be overwritten by the next live computation, so the gear modal refuses it with an explanation).
-- **The MCP server is a local stdio process you launch yourself** against a vault path you pass it. There is no network listener and no account/OAuth layer — trust is the local machine boundary, and its tools cannot delete anything.
+- **The MCP server is a local stdio process you launch yourself** against a vault path you pass it. There is no network listener and no account/OAuth layer — trust is the local machine boundary, and its tools cannot delete anything. Don't run it concurrently with clicking bars in Obsidian: both writers re-read before writing, but simultaneous cross-process writes can still race in the milliseconds between read and write.
+- **Status-bar daily score is desktop-only** (Obsidian has no mobile status bar). On mobile, pin **Log progress by sentence** or **Insert progress bar** to the navigation bar / editor toolbar instead (Settings → Interface).
 - **Unnamed bars** re-key when their legend/total/increment changes (see [Daily persistence](#daily-persistence)). Name your bars.
 - **Legacy parser splits on commas**, so functional colors like `rgb(1, 2, 3)` cannot be written inside a block — use hex or named colors there.
 - **Custom colors are your responsibility**: Settings validate CSS syntax, not contrast against your theme.

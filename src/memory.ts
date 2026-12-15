@@ -10,7 +10,7 @@
  * so unit tests can pass a plain fake without mocking the `obsidian` module.
  */
 
-import { recordHistoryValue, todayISO } from './utils';
+import { recordHistoryValue, todayISO, weekKeyOf } from './utils';
 import { type MemoryData, type MemoryEntry } from './types';
 
 /** Name of the persistence file living next to the built plugin. */
@@ -21,6 +21,15 @@ export interface MinimalDataAdapter {
   exists(normalizedPath: string): Promise<boolean>;
   read(normalizedPath: string): Promise<string>;
   write(normalizedPath: string, data: string): Promise<void>;
+  remove?(normalizedPath: string): Promise<void>;
+}
+
+/** Backup slots kept next to the memory file (last 5 previous contents). */
+const BACKUP_COUNT = 5;
+function backupPath(pluginDir: string, slot: number): string {
+  const cleanDir = pluginDir.replace(/\/+$/, '');
+  const name = `progressBarMemory.backup-${slot}.json`;
+  return cleanDir === '' ? name : `${cleanDir}/${name}`;
 }
 
 /** Build the vault-normalized path of the memory file inside `pluginDir`. */
@@ -77,6 +86,19 @@ export function toMemoryEntry(value: unknown): MemoryEntry | undefined {
   const cadence = fields.get('cadence');
   if (cadence === 'weekly' || cadence === 'daily') {
     entry.cadence = cadence;
+  }
+  const invert = fields.get('invert');
+  if (typeof invert === 'boolean') {
+    entry.invert = invert;
+  }
+  const sourceMode = fields.get('sourceMode');
+  if (
+    sourceMode === 'manual' ||
+    sourceMode === 'time' ||
+    sourceMode === 'tasks' ||
+    sourceMode === 'property'
+  ) {
+    entry.sourceMode = sourceMode;
   }
   return entry;
 }
@@ -148,18 +170,84 @@ export class ProgressMemoryStore {
     }
   }
 
-  /** Persist the full memory map; failures are logged, not thrown. */
-  async save(data: MemoryData): Promise<void> {
+  /**
+   * Load for a read-modify-write cycle. Returns null when the file
+   * EXISTS but cannot be read/parsed — callers must abort the write
+   * instead of saving a map built on {} (one transient read failure
+   * would otherwise wipe every other bar's history: dialectic G2).
+   * A missing file is a legitimately empty store.
+   */
+  private async loadForWrite(): Promise<MemoryData | null> {
     try {
-      await this.adapter.write(
-        memoryFilePath(this.pluginDir),
-        JSON.stringify(data, null, 2)
+      const filePath = memoryFilePath(this.pluginDir);
+      if (!(await this.adapter.exists(filePath))) {
+        return {};
+      }
+      return parseMemoryData(await this.adapter.read(filePath));
+    } catch (error) {
+      console.error(
+        `[progress-bar-plugin] Failed to read ${MEMORY_FILE_NAME} for writing:`,
+        error
       );
+      return null;
+    }
+  }
+
+  /**
+   * Persist the full memory map with backup rotation + write-verify.
+   * Before overwriting, the previous content rotates through
+   * backup-1..5 slots. After writing, the file is re-read and must
+   * parse back to the same data; on mismatch the previous content
+   * is restored. Returns false on any failure (never throws).
+   */
+  async save(data: MemoryData): Promise<boolean> {
+    const filePath = memoryFilePath(this.pluginDir);
+    const serialized = JSON.stringify(data, null, 2);
+    let previousRaw: string | undefined;
+    try {
+      if (await this.adapter.exists(filePath)) {
+        previousRaw = await this.adapter.read(filePath);
+      }
+    } catch (error) {
+      console.error(
+        `[progress-bar-plugin] Aborting save — cannot read current ${MEMORY_FILE_NAME}:`,
+        error
+      );
+      return false;
+    }
+    try {
+      if (previousRaw !== undefined && previousRaw !== serialized) {
+        for (let slot = BACKUP_COUNT; slot >= 2; slot--) {
+          const from = backupPath(this.pluginDir, slot - 1);
+          if (await this.adapter.exists(from)) {
+            await this.adapter.write(
+              backupPath(this.pluginDir, slot),
+              await this.adapter.read(from)
+            );
+          }
+        }
+        await this.adapter.write(backupPath(this.pluginDir, 1), previousRaw);
+      }
+      await this.adapter.write(filePath, serialized);
+      const readBack = await this.adapter.read(filePath);
+      const parsedBack: unknown = JSON.parse(readBack);
+      const verified = JSON.stringify(parsedBack) === JSON.stringify(data);
+      if (!verified) {
+        console.error(
+          `[progress-bar-plugin] Write verification failed for ${MEMORY_FILE_NAME}; restoring previous content`
+        );
+        if (previousRaw !== undefined) {
+          await this.adapter.write(filePath, previousRaw);
+        }
+        return false;
+      }
+      return true;
     } catch (error) {
       console.error(
         `[progress-bar-plugin] Failed to write ${MEMORY_FILE_NAME}:`,
         error
       );
+      return false;
     }
   }
 
@@ -175,9 +263,18 @@ export class ProgressMemoryStore {
     update: (current: MemoryEntry | undefined) => MemoryEntry
   ): Promise<void> {
     await this.enqueue(async () => {
-      const data = await this.load();
+      const data = await this.loadForWrite();
+      if (data === null) {
+        // Preserve the existing file byte-for-byte: throwing here is
+        // what stops a transient read failure from becoming a wipe.
+        throw new Error(
+          `${MEMORY_FILE_NAME} could not be read; write aborted to preserve existing data`
+        );
+      }
       data[memoryKey] = update(data[memoryKey]);
-      await this.save(data);
+      if (!(await this.save(data))) {
+        throw new Error(`${MEMORY_FILE_NAME} write failed verification`);
+      }
     });
   }
 
@@ -192,14 +289,27 @@ export class ProgressMemoryStore {
     memoryKey: string,
     date: string,
     value: number,
-    meta?: { graceDays?: number; total?: number; cadence?: 'daily' | 'weekly' }
+    meta?: {
+      graceDays?: number;
+      total?: number;
+      cadence?: 'daily' | 'weekly';
+      invert?: boolean;
+      sourceMode?: 'manual' | 'time' | 'tasks' | 'property';
+    }
   ): Promise<void> {
     await this.updateEntry(memoryKey, (current) => {
       const history = recordHistoryValue(current?.history ?? {}, date, value);
-      // Backfills (past dates) touch history only: overwriting the
-      // entry date/progress would make today's saved value vanish.
+      // Advance the live entry only when recording the CURRENT key
+      // for this bar's cadence (today, or this week's Monday). The
+      // old `date === todayISO()` test froze weekly bars at their
+      // first-clicked value: Monday keys never equal today except
+      // on Mondays (dialectic round-2 decisive defect).
+      const currentKey =
+        (meta?.cadence ?? current?.cadence) === 'weekly'
+          ? weekKeyOf(todayISO())
+          : todayISO();
       const entry: MemoryEntry =
-        date === todayISO()
+        date === currentKey
           ? { date, progress: value, history }
           : {
               date: current?.date ?? date,
@@ -218,6 +328,14 @@ export class ProgressMemoryStore {
       if (cadence !== undefined) {
         entry.cadence = cadence;
       }
+      const invert = meta?.invert ?? current?.invert;
+      if (invert !== undefined) {
+        entry.invert = invert;
+      }
+      const sourceMode = meta?.sourceMode ?? current?.sourceMode;
+      if (sourceMode !== undefined) {
+        entry.sourceMode = sourceMode;
+      }
       return entry;
     });
   }
@@ -234,7 +352,11 @@ export class ProgressMemoryStore {
    */
   async pruneOldEntries(today: string = todayISO()): Promise<number> {
     return this.enqueue(async () => {
-      const data = await this.load();
+      const loaded = await this.loadForWrite();
+      if (loaded === null) {
+        return 0; // never prune on top of an unreadable file
+      }
+      const data = loaded;
       const kept: MemoryData = {};
       let pruned = 0;
 
@@ -248,8 +370,8 @@ export class ProgressMemoryStore {
         }
       }
 
-      if (pruned > 0) {
-        await this.save(kept);
+      if (pruned > 0 && !(await this.save(kept))) {
+        return 0;
       }
       return pruned;
     });
