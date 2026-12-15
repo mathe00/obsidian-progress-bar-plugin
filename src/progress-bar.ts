@@ -37,6 +37,7 @@ import {
   projectedEtaDate,
   recordHistoryValue,
   resolveBarOptions,
+  hasValidStatusRule,
   statusForPercent,
   streakWithGrace,
   timeFraction,
@@ -210,7 +211,13 @@ export class ProgressBar extends MarkdownRenderChild {
   /** Re-derive every derived bar reading from `sourcePath`. */
   static refreshDerivedFor(sourcePath: string): void {
     for (const bar of ProgressBar.instances) {
-      if (bar.sourceNotePath === sourcePath) {
+      // Rollup bars sum across the whole vault: their "source" is any
+      // tagged note, so every metadata change must recompute them,
+      // not only changes to the rollup bar's own note (R8 D1).
+      if (
+        bar.sourceNotePath === sourcePath ||
+        bar.options.sourceMode === 'rollup'
+      ) {
         void bar.refreshDerived();
       }
     }
@@ -299,6 +306,13 @@ export class ProgressBar extends MarkdownRenderChild {
   private ready: Promise<void> | null = null;
   /** Set on unload: an in-flight initialize must not render/register after it. */
   private cancelled = false;
+  /**
+   * Monotonic derived-load sequence: overlapping refreshes capture
+   * their sequence at load start; only the newest load may snapshot
+   * or paint, so a late stale read can never overwrite fresher
+   * history (dialectic R8 D2, IO-backed tasks/table modes).
+   */
+  private derivedLoadSeq = 0;
 
   // The base signature returns void; keep it sync and drive the async part
   // separately to satisfy no-misused-promises while never leaking unhandled
@@ -381,6 +395,11 @@ export class ProgressBar extends MarkdownRenderChild {
   }
 
   private updateRegistry(): void {
+    // Funnel guard (R8 T5): no path — gear-modal save, refresh, clicks —
+    // may resurrect a dead bar into the perfect-day registry after unload.
+    if (this.cancelled) {
+      return;
+    }
     let byId = ProgressBar.registry.get(this.notePath);
     if (byId === undefined) {
       byId = new Map();
@@ -434,11 +453,13 @@ export class ProgressBar extends MarkdownRenderChild {
       return;
     }
     this.runtimeWarnings = [];
+    const seqAtStart = this.derivedLoadSeq;
     const value = await this.loadDerivedProgress();
-    if (this.cancelled) {
+    if (this.cancelled || this.derivedLoadSeq !== seqAtStart + 1) {
       // Unloaded while the refresh was in flight: never re-register a
       // dead bar in the perfect-day registry (dialectic R7 A3 — the R6
-      // guard covered initialize only).
+      // guard covered initialize only). A newer load started meanwhile:
+      // this stale completion must not paint over it (R8 D2).
       return;
     }
     this.progress = clampToTotal(value, this.effectiveTotal);
@@ -498,6 +519,7 @@ export class ProgressBar extends MarkdownRenderChild {
 
   /** Live value for derived bars; today's snapshot joins the history. */
   private async loadDerivedProgress(): Promise<number> {
+    const seq = ++this.derivedLoadSeq;
     const options = this.options;
     let derived = options.initialProgress;
     switch (options.sourceMode) {
@@ -583,9 +605,11 @@ export class ProgressBar extends MarkdownRenderChild {
         break;
     }
     const clamped = clampToTotal(derived, this.effectiveTotal);
-    if (this.cancelled) {
+    if (this.cancelled || seq !== this.derivedLoadSeq) {
       // Unloaded mid-load: a dead bar must not persist snapshots or
-      // rotate history after unload (the other half of R7 A3).
+      // rotate history after unload (the other half of R7 A3). A newer
+      // load superseded this one: its snapshot must not overwrite the
+      // fresher read's history either (R8 D2).
       return clamped;
     }
     // Snapshot today's derived value so streaks/history stay truthful
@@ -1475,7 +1499,10 @@ export class ProgressBar extends MarkdownRenderChild {
   private setProgress(value: number, opts?: { deferPersist?: boolean }): void {
     // Derived bars (time/tasks/property) are read-only projections of
     // their source; clicks and keys never write over the source data.
-    if (this.isDerived) {
+    // A dead bar (unloaded mid-modal-save) must not repaint or persist
+    // again — recordProgress in saveDatedValue already landed the
+    // user's dated value before this point (R8 T5).
+    if (this.isDerived || this.cancelled) {
       return;
     }
     // Every funnel caller clamps here, once: no path (clicks, keys,
@@ -1562,10 +1589,13 @@ export class ProgressBar extends MarkdownRenderChild {
         // written to the status property on every manual change. Below
         // the lowest threshold statusForPercent returns '' — write it
         // anyway so the property mirrors live state instead of keeping
-        // a stale label forever (dialectic R7 A4).
+        // a stale label forever (dialectic R7 A4). With zero valid
+        // rules the '' would wipe the property on every change: never
+        // write then; resolveBarOptions already warns (R8 D4).
         if (
           this.options.statusTo !== '' &&
           this.options.statusRulesRaw !== '' &&
+          hasValidStatusRule(this.options.statusRulesRaw) &&
           this.host.writePropertyValue
         ) {
           const label = statusForPercent(

@@ -915,6 +915,95 @@ describe('ProgressBar', () => {
     expect(writeBack).toHaveBeenCalledWith('notes/today.md', 'mood', '');
   });
 
+  it('refreshes rollup bars when any note changes (R8 D1)', async () => {
+    const { host } = createHost();
+    let sum = 40;
+    host.sumPropertyAcrossTag = vi.fn(() => Promise.resolve(sum));
+    const { containerEl } = await mount(
+      'name: Live\nsource: rollup\ntagFilter: #books\nproperty: pages\ntotal: 100',
+      host,
+      'notes/dash.md'
+    );
+    expect(queryFill(containerEl).fillEl.style.width).toBe('40%');
+    sum = 55;
+    ProgressBar.refreshDerivedFor('notes/some-book.md');
+    await flush();
+    await flush();
+    expect(queryFill(containerEl).fillEl.style.width).toBe('55%');
+  });
+
+  it('keeps the freshest refresh when derived reads complete out of order (R8 D2)', async () => {
+    const { host, adapter } = createHost();
+    const fresh = '- [x] a\n- [x] b\n- [x] c\n- [ ] d';
+    const stale = '- [x] a\n- [ ] b';
+    let calls = 0;
+    let resolveStale: (content: string) => void = () => undefined;
+    host.readNoteContent = () => {
+      calls += 1;
+      if (calls === 2) {
+        return new Promise<string>((resolve) => {
+          resolveStale = resolve;
+        });
+      }
+      return Promise.resolve(fresh);
+    };
+    const { containerEl, bar } = await mount('name: Race\nsource: tasks', host);
+    const staleRefresh = bar.refreshDerived();
+    const freshRefresh = bar.refreshDerived();
+    await freshRefresh;
+    resolveStale(stale);
+    await staleRefresh;
+    await flush();
+    expect(queryFill(containerEl).fillEl.style.width).toBe('75%');
+    const saved = JSON.parse(adapter.content ?? '{}') as Record<
+      string,
+      { history?: Record<string, number> }
+    >;
+    expect(saved['notes/today.md-Race']?.history?.[todayISO()]).toBe(3);
+  });
+
+  it('does not resurrect an unloaded bar through a modal save (R8 T5)', async () => {
+    const { host } = createHost();
+    const { bar } = await mount(
+      'name: Ghost\ntotal: 100\nincrement: 5',
+      host,
+      'notes/ghost.md'
+    );
+    bar.onunload();
+    const modalPath = bar as unknown as {
+      saveDatedValue(d: string, v: number, p: boolean): void;
+    };
+    modalPath.saveDatedValue(todayISO(), 42, false);
+    await flush();
+    await flush();
+    const registry = (
+      ProgressBar as unknown as {
+        registry: Map<string, Map<number, unknown>>;
+      }
+    ).registry;
+    expect(registry.get('notes/ghost.md')?.size ?? 0).toBe(0);
+  });
+
+  it('never writes the status property for unparsable statusRules (R8 D4)', async () => {
+    const writeBack = vi.fn(
+      (_path: string, _key: string, _value: number | string) =>
+        Promise.resolve()
+    );
+    const { host } = createHost();
+    host.writePropertyValue = writeBack;
+    const { containerEl } = await mount(
+      'name: Garbage\ntotal: 100\nincrement: 5\nstatusTo: mood\nstatusRules: garbage',
+      host
+    );
+    const { trackEl } = queryFill(containerEl);
+    trackEl.dispatchEvent(new MouseEvent('click', { button: 0 }));
+    await flush();
+    await flush();
+    expect(
+      writeBack.mock.calls.filter((call) => call[1] === 'mood')
+    ).toHaveLength(0);
+  });
+
   it('renders {eta}, {perDay}, and {trend7} from recorded history', async () => {
     const { host, adapter } = createHost();
     const history: Record<string, number> = {};

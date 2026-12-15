@@ -74,7 +74,7 @@ Track goals directly where you take notes: this plugin renders every `` ```progr
 | Validated settings | Colors, durations, font sizes, and totals are checked before saving; invalid values are restored visibly, never persisted silently |
 | Loud errors, quiet success | Unknown or invalid options render an inline warning naming the problem instead of a dead bar |
 | Three animations | `instant`, `smooth`, or `wave` texture — all disabled under reduced-motion preferences |
-| Derived bars | `source: time` (day/week/month/year/custom), `source: tasks` (checkbox count in the note), or `source: property` (frontmatter value) — read-only projections |
+| Derived bars | `source: time` (day/week/month/year/custom), `source: tasks` (checkbox count in the note), `source: property` (frontmatter value), `source: rollup` (numeric property summed across notes carrying a tag), or `source: table` (done/total cells of a markdown table row) — read-only projections |
 | History, streaks, backfill | Up to 366 recorded days per bar; heatmap/chart views, `{streak}` with grace days, gear modal backfills any day (including paused days) |
 | Pace tracking | `startDate`/`deadline` window draws an expected-progress marker and `{pace}` legend term |
 | Group blocks | ```` ```progress-bars ```` renders several titled bars in one container, optionally sorted |
@@ -187,7 +187,7 @@ Every key is optional except when noted; missing values fall back to Settings de
 | `animation` | Settings animation | `instant`, `smooth`, or `wave` |
 | `transitionDuration` | Settings duration | CSS duration, e.g. `0.5s` |
 | `legendFontSize` | Settings font size | CSS font size, e.g. `0.8em` |
-| `source` | `manual` | `manual`, `time`, `tasks`, or `property` — where the value comes from |
+| `source` | `manual` | `manual`, `time`, `tasks`, `property`, `rollup`, or `table` — where the value comes from |
 | `timeRange` | `day` | For `source: time`: `day`, `week`, `month`, `year`, or `custom` with `start`/`end` |
 | `property` | *(required for property)* | Frontmatter key read by `source: property` |
 | `taskFilter` | *(all tasks)* | Substring filter for `source: tasks` lines (case-insensitive) |
@@ -367,7 +367,7 @@ Generated files (`main.js`, `styles.css`) are build outputs — edit `src/**` an
 
 ## ⚠️ Known Limitations
 
-- **Derived bars are read-only projections.** `source: time/tasks/property` bars compute their value live and ignore clicks and resets; edit the source (note checkboxes, frontmatter, or the date) to change them. Manual bars are the writable ones. Backfilling past days still works on derived bars; today does not (it would be overwritten by the next live computation, so the gear modal refuses it with an explanation).
+- **Derived bars are read-only projections.** `source: time/tasks/property/rollup/table` bars compute their value live and ignore clicks and resets; edit the source (note checkboxes, frontmatter, the tagged notes, the table, or the date) to change them. Manual bars are the writable ones. Backfilling past days still works on derived bars; today does not (it would be overwritten by the next live computation, so the gear modal refuses it with an explanation).
 - **The MCP server is a local stdio process you launch yourself** against a vault path you pass it. There is no network listener and no account/OAuth layer — trust is the local machine boundary, and its tools cannot delete anything. Don't run it concurrently with clicking bars in Obsidian: both writers re-read before writing, but simultaneous cross-process writes can still race in the milliseconds between read and write.
 - **Status-bar daily score is desktop-only** (Obsidian has no mobile status bar). On mobile, pin **Log progress by sentence** or **Insert progress bar** to the navigation bar / editor toolbar instead (Settings → Interface).
 - **Unnamed bars** re-key when their legend/total/increment changes (see [Daily persistence](#daily-persistence)). Name your bars.

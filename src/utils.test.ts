@@ -27,6 +27,7 @@ import {
   sanitizeBarName,
   streakWithGrace,
   stripQuotes,
+  hasValidStatusRule,
   sumPropertyAcrossTag,
   timeFraction,
   todayISO,
@@ -650,5 +651,31 @@ describe('sumPropertyAcrossTag', () => {
   it('returns 0 for an empty tag or property', () => {
     expect(sumPropertyAcrossTag(candidates, '', 'pages')).toBe(0);
     expect(sumPropertyAcrossTag(candidates, '#books', '')).toBe(0);
+  });
+
+  it('parses numeric strings like the property branch (R8)', () => {
+    const stringy = [
+      { tags: ['#books'], values: { pages: '10' } },
+      { tags: ['#books'], values: { pages: 'many' } },
+    ];
+    expect(sumPropertyAcrossTag(stringy, '#books', 'pages')).toBe(10);
+  });
+});
+
+describe('statusRules validation (R8 D4)', () => {
+  it('accepts rule sets with at least one percent:label entry', () => {
+    expect(hasValidStatusRule('100:Done')).toBe(true);
+    expect(hasValidStatusRule('10:Started,50:Done')).toBe(true);
+    expect(hasValidStatusRule('garbage')).toBe(false);
+    expect(hasValidStatusRule('')).toBe(false);
+  });
+
+  it('warns at parse time when statusRules has no valid entry', () => {
+    const settings = createDefaultSettings();
+    const options = resolveBarOptions(
+      'name: B\nstatusRules: garbage',
+      settings
+    );
+    expect(options.warnings.join(' ')).toContain('invalid statusRules');
   });
 });
