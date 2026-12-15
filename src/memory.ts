@@ -53,28 +53,31 @@ export function toMemoryEntry(value: unknown): MemoryEntry | undefined {
     return undefined;
   }
   // History is optional (older files): keep only well-formed entries.
+  // NOTE: no early return here — meta parsing below must run for
+  // history-less entries too, or snapshots silently vanish on reload
+  // (dialectic R5 D1-class bug, caught by the round-trip test).
+  const entry: MemoryEntry = { date, progress };
   const rawHistory = fields.get('history');
   if (
-    typeof rawHistory !== 'object' ||
-    rawHistory === null ||
-    Array.isArray(rawHistory)
+    typeof rawHistory === 'object' &&
+    rawHistory !== null &&
+    !Array.isArray(rawHistory)
   ) {
-    return { date, progress };
-  }
-  const history: Record<string, number> = {};
-  for (const [day, value] of Object.entries(
-    rawHistory as Record<string, unknown>
-  )) {
-    if (
-      /^\d{4}-\d{2}-\d{2}$/.test(day) &&
-      typeof value === 'number' &&
-      Number.isFinite(value) &&
-      (value >= 0 || value === -1) // -1 = explicitly paused day
-    ) {
-      history[day] = value;
+    const history: Record<string, number> = {};
+    for (const [day, value] of Object.entries(
+      rawHistory as Record<string, unknown>
+    )) {
+      if (
+        /^\d{4}-\d{2}-\d{2}$/.test(day) &&
+        typeof value === 'number' &&
+        Number.isFinite(value) &&
+        (value >= 0 || value === -1) // -1 = explicitly paused day
+      ) {
+        history[day] = value;
+      }
     }
+    entry.history = history;
   }
-  const entry: MemoryEntry = { date, progress, history };
   const grace = fields.get('graceDays');
   if (typeof grace === 'number' && Number.isFinite(grace) && grace >= 0) {
     entry.graceDays = Math.floor(grace);
@@ -107,6 +110,69 @@ export function toMemoryEntry(value: unknown): MemoryEntry | undefined {
   const initial = fields.get('initial');
   if (typeof initial === 'number' && Number.isFinite(initial) && initial >= 0) {
     entry.initial = initial;
+  }
+  const entryId = fields.get('id');
+  if (typeof entryId === 'string' && entryId !== '') {
+    entry.id = entryId;
+  }
+  const minimum = fields.get('minimum');
+  if (typeof minimum === 'boolean') {
+    entry.minimum = minimum;
+  }
+  const lifeFrom = fields.get('lifeFrom');
+  if (typeof lifeFrom === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(lifeFrom)) {
+    entry.lifeFrom = lifeFrom;
+  }
+  const lifeTo = fields.get('lifeTo');
+  if (typeof lifeTo === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(lifeTo)) {
+    entry.lifeTo = lifeTo;
+  }
+  const rawDefinitions = fields.get('definitions');
+  if (
+    typeof rawDefinitions === 'object' &&
+    rawDefinitions !== null &&
+    !Array.isArray(rawDefinitions)
+  ) {
+    const definitions: NonNullable<MemoryEntry['definitions']> = {};
+    for (const [day, def] of Object.entries(
+      rawDefinitions as Record<string, unknown>
+    )) {
+      if (
+        !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
+        typeof def !== 'object' ||
+        def === null
+      ) {
+        continue;
+      }
+      const fieldsOfDef = def as Record<string, unknown>;
+      const parsed: {
+        total?: number;
+        cadence?: 'daily' | 'weekly';
+        invert?: boolean;
+      } = {};
+      const defTotal = fieldsOfDef['total'];
+      if (
+        typeof defTotal === 'number' &&
+        Number.isFinite(defTotal) &&
+        defTotal > 0
+      ) {
+        parsed.total = defTotal;
+      }
+      const defCadence = fieldsOfDef['cadence'];
+      if (defCadence === 'daily' || defCadence === 'weekly') {
+        parsed.cadence = defCadence;
+      }
+      const defInvert = fieldsOfDef['invert'];
+      if (typeof defInvert === 'boolean') {
+        parsed.invert = defInvert;
+      }
+      if (Object.keys(parsed).length > 0) {
+        definitions[day] = parsed;
+      }
+    }
+    if (Object.keys(definitions).length > 0) {
+      entry.definitions = definitions;
+    }
   }
   return entry;
 }
@@ -311,6 +377,8 @@ export class ProgressMemoryStore {
       sourceMode?: 'manual' | 'time' | 'tasks' | 'property';
       name?: string;
       initial?: number;
+      minimum?: boolean;
+      id?: string | undefined;
       lifeFrom?: string;
       lifeTo?: string;
     }
@@ -358,6 +426,10 @@ export class ProgressMemoryStore {
       if (entryName !== undefined) entry.name = entryName;
       const initial = meta?.initial ?? current?.initial;
       if (initial !== undefined) entry.initial = initial;
+      const entryMinimum = meta?.minimum ?? current?.minimum;
+      if (entryMinimum !== undefined) entry.minimum = entryMinimum;
+      const entryId = meta?.id ?? current?.id;
+      if (entryId !== undefined) entry.id = entryId;
       const lifeFrom = meta?.lifeFrom ? meta.lifeFrom : current?.lifeFrom;
       if (lifeFrom !== undefined) entry.lifeFrom = lifeFrom;
       const lifeTo = meta?.lifeTo ? meta.lifeTo : current?.lifeTo;
@@ -396,6 +468,8 @@ export class ProgressMemoryStore {
       sourceMode?: 'manual' | 'time' | 'tasks' | 'property';
       name?: string;
       initial?: number;
+      minimum?: boolean;
+      id?: string | undefined;
       lifeFrom?: string;
       lifeTo?: string;
     }
@@ -449,6 +523,14 @@ export class ProgressMemoryStore {
       const initial = meta?.initial ?? current?.initial;
       if (initial !== undefined) {
         entry.initial = initial;
+      }
+      const entryMinimum = meta?.minimum ?? current?.minimum;
+      if (entryMinimum !== undefined) {
+        entry.minimum = entryMinimum;
+      }
+      const entryId = meta?.id ?? current?.id;
+      if (entryId !== undefined) {
+        entry.id = entryId;
       }
       const lifeFrom = meta?.lifeFrom ? meta.lifeFrom : current?.lifeFrom;
       if (lifeFrom !== undefined) {

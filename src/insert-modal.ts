@@ -39,6 +39,9 @@ export class InsertBarModal extends Modal {
     });
     nameInput.setAttribute('aria-label', 'Bar name');
     nameInput.placeholder = 'name';
+    const idInput = contentEl.createEl('input', { type: 'text' });
+    idInput.setAttribute('aria-label', 'Stable bar ID (optional)');
+    idInput.placeholder = 'stable id (optional, survives renames)';
 
     const totalInput = contentEl.createEl('input', {
       type: 'number',
@@ -104,6 +107,7 @@ export class InsertBarModal extends Modal {
       const parsedIncrement = Number.parseInt(incrementInput.value, 10);
       const block = buildBarBlock({
         name,
+        id: idInput.value,
         total: parsedTotal > 0 ? parsedTotal : this.settings.total,
         increment: parsedIncrement > 0 ? parsedIncrement : 10,
         legend: legendInput.value,

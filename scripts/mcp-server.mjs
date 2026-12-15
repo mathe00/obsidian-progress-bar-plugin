@@ -107,14 +107,28 @@ function streakOf(entry, grace = 0, vacations = []) {
   for (let i = 0; i < Math.floor(366 / step); i++) {
     const key = todayISO(d);
     const value = history[key];
+    const dayDef = entry?.definitions?.[key];
+    const dayInvert = dayDef?.invert ?? invert;
+    const dayTotal = dayDef?.total ?? total;
     const active =
       value !== undefined &&
-      (invert ? (total !== undefined ? value < total : value === 0) : value > 0);
+      (dayInvert
+        ? dayTotal !== undefined
+          ? value < dayTotal
+          : value === 0
+        : value > 0);
+    const lifeFrom = entry?.lifeFrom ?? '';
+    const lifeTo = entry?.lifeTo ?? '';
+    const outsideLife =
+      (lifeFrom !== '' && key < lifeFrom) || (lifeTo !== '' && key > lifeTo);
     const weekEnd = todayISO(new Date(d.getTime() + (step - 1) * 86400000));
     const onVacation =
       vacations.some((r) => key >= r.start && key <= r.end) ||
       (step > 1 && vacations.some((r) => key <= r.end && weekEnd >= r.start));
-    if (value === -1 || onVacation) {
+    if (outsideLife) {
+      if (lifeFrom !== '' && key < lifeFrom) break;
+      // after-life days: skip without counting or consuming grace
+    } else if (value === -1 || onVacation) {
       // paused/vacation: neither counts nor consumes grace
     } else if (active) {
       streak += 1;
@@ -217,6 +231,9 @@ function callTool(name, args) {
     const wanted = sanitizeName(barName).toLowerCase();
     const matches = Object.keys(data).filter((k) => {
       const e = data[k];
+      if (e?.id !== undefined && sanitizeName(e.id).toLowerCase() === wanted) {
+        return true;
+      }
       const resolved = e?.name ?? legacyBarName(k);
       return sanitizeName(resolved).toLowerCase() === wanted;
     });
@@ -258,7 +275,7 @@ function callTool(name, args) {
         ? histVal
         : entry.date === dateKey
           ? entry.progress
-          : 0;
+          : (entry.initial ?? 0);
     const invert = entry.invert ?? false;
     const total = entry.total;
     let next;

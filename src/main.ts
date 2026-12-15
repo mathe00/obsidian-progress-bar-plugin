@@ -91,6 +91,47 @@ export default class ProgressBarsPlugin
       }
     );
 
+    // Folder lens (SOTA wave 6 Gizmo pattern): notes under the
+    // configured folder get an auto-attached bar driven by their
+    // frontmatter done/total properties, even without any code block.
+    this.registerMarkdownPostProcessor((el, ctx) => {
+      const folder = this.settings.lensFolder.trim().replace(/\/+$/, '');
+      if (folder === '' || !ctx.sourcePath.startsWith(`${folder}/`)) {
+        return;
+      }
+      const frontmatter = ctx.frontmatter as
+        Record<string, unknown> | null | undefined;
+      if (frontmatter === null || frontmatter === undefined) {
+        return;
+      }
+      const doneRaw = frontmatter[this.settings.lensDoneProperty];
+      const totalRaw = frontmatter[this.settings.lensTotalProperty];
+      const done =
+        typeof doneRaw === 'number'
+          ? doneRaw
+          : Number.parseFloat(String(doneRaw ?? ''));
+      const total =
+        typeof totalRaw === 'number'
+          ? totalRaw
+          : Number.parseFloat(String(totalRaw ?? ''));
+      if (!Number.isFinite(done) || !Number.isFinite(total) || total <= 0) {
+        return;
+      }
+      const baseName =
+        sanitizeBarName(
+          ctx.sourcePath.split('/').pop()?.replace(/\.md$/, '') ?? ''
+        ) || 'Note';
+      const source = [
+        `name: ${baseName}`,
+        `total: ${Math.round(total)}`,
+        `initialProgress: ${Math.round(done)}`,
+        'legend: {current_progress}/{total}',
+      ].join('\n');
+      const wrap = el.ownerDocument.createElement('div');
+      el.insertBefore(wrap, el.firstChild);
+      ctx.addChild(new ProgressBar(this, source, ctx.sourcePath, wrap));
+    });
+
     this.addSettingTab(new ProgressBarSettingTab(this.app, this));
 
     this.statusBarEl = this.addStatusBarItem();
@@ -170,7 +211,7 @@ export default class ProgressBarsPlugin
         return;
       }
       const sentence =
-        params['done'] !== undefined
+        params['done'] !== undefined && params['done'] !== 'false'
           ? `${name} done`
           : params['value'] !== undefined
             ? `${name} = ${String(params['value'])}`
@@ -239,7 +280,7 @@ export default class ProgressBarsPlugin
           async (params) => {
             const name = String(params['name'] ?? '');
             const sentence =
-              params['done'] !== undefined
+              params['done'] !== undefined && params['done'] !== 'false'
                 ? `${name} done`
                 : params['value'] !== undefined
                   ? `${name} = ${String(params['value'])}`
@@ -415,7 +456,10 @@ export default class ProgressBarsPlugin
     };
     const matches = Object.keys(data).filter((key) => {
       const barName = data[key]?.name ?? legacyBarName(key);
-      return sanitizeBarName(barName).toLowerCase() === wanted;
+      const byId =
+        data[key]?.id !== undefined &&
+        sanitizeBarName(data[key].id as string).toLowerCase() === wanted;
+      return byId || sanitizeBarName(barName).toLowerCase() === wanted;
     });
     // Resolve candidates from BOTH memory and vault blocks, merged by
     // exact key (dialectic R4 G6): a block edited after its snapshot
@@ -425,6 +469,7 @@ export default class ProgressBarsPlugin
     interface VaultHit {
       path: string;
       barName: string;
+      id: string;
       total: number;
       cadence: 'daily' | 'weekly';
       invert: boolean;
@@ -450,10 +495,15 @@ export default class ProgressBarsPlugin
             ? parseBarGroup(body, this.settings).bars
             : [resolveBarOptions(body, this.settings)];
         for (const resolved of resolvedList) {
-          if (sanitizeBarName(resolved.name).toLowerCase() === wanted) {
+          if (
+            sanitizeBarName(resolved.name).toLowerCase() === wanted ||
+            (resolved.id !== '' &&
+              sanitizeBarName(resolved.id).toLowerCase() === wanted)
+          ) {
             vaultHits.push({
               path: file.path,
               barName: resolved.name,
+              id: resolved.id,
               total: resolved.total,
               cadence: resolved.cadence,
               invert: resolved.invert,
@@ -465,9 +515,11 @@ export default class ProgressBarsPlugin
         }
       }
     }
+    const hitKey = (h: VaultHit): string =>
+      h.id !== '' ? `${h.path}-id:${h.id}` : `${h.path}-${h.barName}`;
     const candidateKeys = new Set<string>([
       ...matches,
-      ...vaultHits.map((h) => `${h.path}-${h.barName}`),
+      ...vaultHits.map(hitKey),
     ]);
     if (candidateKeys.size !== 1) {
       return candidateKeys.size === 0
@@ -475,7 +527,7 @@ export default class ProgressBarsPlugin
         : `Ambiguous name "${parsed.name}" matches ${candidateKeys.size} bars — open one and log there`;
     }
     const key = [...candidateKeys][0] as string;
-    const hit = vaultHits.find((h) => `${h.path}-${h.barName}` === key);
+    const hit = vaultHits.find((h) => hitKey(h) === key);
     const entry =
       matches.length === 1 && matches[0] === key ? data[key] : undefined;
     const vaultTotal = hit?.total;
@@ -485,7 +537,11 @@ export default class ProgressBarsPlugin
       return `"${parsed.name}" is a derived (read-only) bar — log against its source instead`;
     }
     const today = todayISO();
-    const dateKey = entry?.cadence === 'weekly' ? weekKeyOf(today) : today;
+    // Cadence for keying comes from the freshest source: the vault
+    // block when found (a never-recorded weekly bar has no entry
+    // snapshot yet), else the memory snapshot (dialectic R5 S2).
+    const effectiveCadence = hit?.cadence ?? entry?.cadence ?? 'daily';
+    const dateKey = effectiveCadence === 'weekly' ? weekKeyOf(today) : today;
     // Compute inside the store queue from the freshest entry: a click
     // landing during the vault scan above must not be overwritten by
     // a sum computed from a stale snapshot (dialectic R3 S4).
@@ -529,6 +585,7 @@ export default class ProgressBarsPlugin
           sourceMode: 'manual',
           name: hit?.barName ?? entry?.name ?? legacyBarName(key),
           initial: hit?.initial ?? entry?.initial ?? vaultInitial,
+          id: hit?.id !== '' && hit?.id !== undefined ? hit.id : entry?.id,
         }
       );
       if (result.status === 'refused') {
@@ -621,7 +678,9 @@ export default class ProgressBarsPlugin
           entry.cadence === 'weekly' ? 7 : 1,
           entry.invert ?? false,
           entry.total,
-          parseVacationRanges(this.settings.vacationRanges)
+          parseVacationRanges(this.settings.vacationRanges),
+          { from: entry.lifeFrom ?? '', to: entry.lifeTo ?? '' },
+          entry.definitions
         );
         const last7: string[] = [];
         const stepDays = entry.cadence === 'weekly' ? 7 : 1;
@@ -693,22 +752,33 @@ export default class ProgressBarsPlugin
           bestStreak,
         });
       }
+      // Perfect-day export semantics (dialectic R5 D5): the minimum
+      // set when any bar declares minimum, else every recorded bar —
+      // mirroring the legend's {perfect} rule at vault scope.
+      const withTotals = Object.values(data).filter(
+        (e) => e.total !== undefined
+      );
+      const minimumEntries = withTotals.filter((e) => e.minimum);
+      const relevant = minimumEntries.length > 0 ? minimumEntries : withTotals;
       const perfectToday =
-        rows.length > 0 &&
-        rows.every((r) => {
-          const entry = data[r.key];
-          if (entry?.total === undefined || typeof r.todayValue !== 'number') {
+        relevant.length > 0 &&
+        relevant.every((entry) => {
+          const tk = entry.cadence === 'weekly' ? weekKeyOf(today) : today;
+          const v =
+            entry.history?.[tk] ??
+            (entry.date === tk ? entry.progress : undefined);
+          if (v === undefined || v < 0 || entry.total === undefined) {
             return false;
           }
           // Inverted goals complete at 0, not at total (dialectic G4).
-          return entry.invert ? r.todayValue <= 0 : r.todayValue >= entry.total;
+          return entry.invert ? v <= 0 : v >= entry.total;
         });
       const lines = [
         '# Progress History Export',
         '',
         `Exported ${today} from Interactive Progress Bar Plugin.`,
         '',
-        `Perfect day today: **${perfectToday ? 'yes' : 'no'}**`,
+        `All bars complete today (minimum set when any minimum bars exist): **${perfectToday ? 'yes' : 'no'}**`,
         '',
         '| Bar | Today | Streak (days) | Last 7 days |',
         '|---|---|---|---|',
@@ -745,7 +815,7 @@ export default class ProgressBarsPlugin
         '<!DOCTYPE html>',
         `<html lang="en"><head><meta charset="utf-8"><title>Progress History Export</title>`,
         '<style>body{font-family:system-ui,sans-serif;margin:2rem}table{border-collapse:collapse}th,td{border:1px solid #888;padding:4px 10px;text-align:left}@media print{body{margin:0}}</style></head>',
-        `<body><h1>Progress History Export</h1><p>Exported ${today}. Perfect day today: <strong>${perfectToday ? 'yes' : 'no'}</strong></p>`,
+        `<body><h1>Progress History Export</h1><p>Exported ${today}. All bars complete today (minimum set when any minimum bars exist): <strong>${perfectToday ? 'yes' : 'no'}</strong></p>`,
         '<table><thead><tr><th>Bar</th><th>Today</th><th>Streak</th><th>Last 7 days</th><th>Active days</th><th>Best day</th><th>Best streak</th></tr></thead>',
         `<tbody>${htmlRows}</tbody></table>`,
         '</body></html>',
@@ -753,7 +823,7 @@ export default class ProgressBarsPlugin
       await this.app.vault.adapter.write('Progress History Export.html', html);
       const pdfLines = [
         'Progress History Export',
-        `Exported ${today} - Perfect day today: ${perfectToday ? 'yes' : 'no'}`,
+        `Exported ${today} - All bars complete today: ${perfectToday ? 'yes' : 'no'}`,
         '',
         ...rows.map(
           (r) =>

@@ -99,6 +99,11 @@ export interface PluginSettings {
    * those days are streak-neutral for every bar (Agenda Tasks pattern).
    */
   vacationRanges: string;
+  /** Folder whose notes get an auto-attached lens bar ('' = off). */
+  lensFolder: string;
+  /** Frontmatter properties the lens bar reads. */
+  lensDoneProperty: string;
+  lensTotalProperty: string;
 }
 
 /** Factory returning fresh defaults so callers never share mutable state. */
@@ -116,6 +121,9 @@ export function createDefaultSettings(): PluginSettings {
     historyView: 'none',
     graceDays: 0,
     vacationRanges: '',
+    lensFolder: '',
+    lensDoneProperty: 'done',
+    lensTotalProperty: 'total',
   };
 }
 
@@ -221,6 +229,8 @@ export interface ResolvedBarOptions {
   valueMapRaw: string;
   /** Minimum-set member: {perfect} counts only minimum bars when any exist. */
   minimum: boolean;
+  /** Stable identity decoupled from the display name (survives renames). */
+  id: string;
   /** Life range: days outside [lifeFrom, lifeTo] neither render nor count. */
   lifeFrom: string;
   lifeTo: string;
@@ -260,6 +270,10 @@ export interface MemoryEntry {
   name?: string;
   /** initialProgress snapshot (writers' current-value fallback). */
   initial?: number;
+  /** Minimum-set snapshot (export perfect-day parity with legend). */
+  minimum?: boolean;
+  /** Stable bar id snapshot (rename-proof resolution). */
+  id?: string;
   /** Life-range snapshots (export streak exclusion). */
   lifeFrom?: string;
   lifeTo?: string;
@@ -322,6 +336,17 @@ export function normalizePluginSettings(saved: unknown): PluginSettings {
     const v = stringOr(key, fallback);
     return v.trim() !== '' && !/[\s{}]/.test(v) ? v : fallback;
   };
+  // Vacation windows: keep only well-formed, non-reversed ranges.
+  const vacationClean = stringOr('vacationRanges', defaults.vacationRanges)
+    .split(',')
+    .map((part) =>
+      /^\s*(\d{4}-\d{2}-\d{2})\s*:\s*(\d{4}-\d{2}-\d{2})\s*$/.exec(part)
+    )
+    .filter(
+      (m): m is RegExpExecArray => m !== null && (m[1] ?? '') <= (m[2] ?? '')
+    )
+    .map((m) => `${m[1]}:${m[2]}`)
+    .join(',');
 
   return {
     progressTerm: termOr('progressTerm', defaults.progressTerm),
@@ -359,6 +384,9 @@ export function normalizePluginSettings(saved: unknown): PluginSettings {
       graceCandidate >= 0
         ? Math.floor(graceCandidate)
         : defaults.graceDays,
-    vacationRanges: stringOr('vacationRanges', defaults.vacationRanges),
+    vacationRanges: vacationClean,
+    lensFolder: stringOr('lensFolder', defaults.lensFolder),
+    lensDoneProperty: termOr('lensDoneProperty', defaults.lensDoneProperty),
+    lensTotalProperty: termOr('lensTotalProperty', defaults.lensTotalProperty),
   };
 }

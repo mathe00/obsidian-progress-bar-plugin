@@ -31,18 +31,18 @@ export function renderBasesRows(
 ): void {
   containerEl.replaceChildren();
   if (rows.length === 0) {
-    const empty = document.createElement('div');
+    const empty = containerEl.ownerDocument.createElement('div');
     empty.textContent =
       'No progress rows — check the done/total property options.';
     containerEl.appendChild(empty);
     return;
   }
   for (const row of rows) {
-    const line = document.createElement('div');
+    const line = containerEl.ownerDocument.createElement('div');
     const pct = basesRowPercent(row.done, row.total);
-    const label = document.createElement('div');
+    const label = containerEl.ownerDocument.createElement('div');
     label.textContent = `${row.name} · ${row.done}/${row.total} (${Math.round(pct)}%)`;
-    const track = document.createElement('div');
+    const track = containerEl.ownerDocument.createElement('div');
     track.setAttribute('role', 'progressbar');
     track.setAttribute('aria-valuemin', '0');
     track.setAttribute('aria-valuemax', `${row.total}`);
@@ -56,7 +56,7 @@ export function renderBasesRows(
     track.style.borderRadius = '5px';
     track.style.backgroundColor = 'var(--background-modifier-border, #ddd)';
     track.style.overflow = 'hidden';
-    const fill = document.createElement('div');
+    const fill = containerEl.ownerDocument.createElement('div');
     fill.style.height = '100%';
     fill.style.width = `${pct}%`;
     fill.style.backgroundColor = 'var(--interactive-accent, #4c6ef5)';
@@ -73,12 +73,12 @@ export function renderBasesGroups(
 ): void {
   containerEl.replaceChildren();
   for (const group of groups) {
-    const section = document.createElement('div');
-    const heading = document.createElement('div');
+    const section = containerEl.ownerDocument.createElement('div');
+    const heading = containerEl.ownerDocument.createElement('div');
     heading.textContent = group.title;
     heading.style.fontWeight = '600';
     section.appendChild(heading);
-    const body = document.createElement('div');
+    const body = containerEl.ownerDocument.createElement('div');
     renderBasesRows(body, group.rows);
     section.appendChild(body);
     containerEl.appendChild(section);
@@ -140,13 +140,20 @@ export class ProgressBasesView extends BasesView {
       return {
         name: entry.file.basename,
         done: Number.isFinite(doneRaw) ? doneRaw : 0,
-        total: Number.isFinite(totalRaw) && totalRaw > 0 ? totalRaw : 100,
+        // total=0 stays 0 (renders 0%, never NaN) — only non-numeric
+        // totals fall back to the 100 default (dialectic R5 G7).
+        total: Number.isFinite(totalRaw) ? Math.max(totalRaw, 0) : 100,
       };
     };
     const groups = this.data.groupedData;
-    const hasGroups = groups.some(
-      (g) => g.key !== null && g.key !== undefined && g.key.toString() !== ''
-    );
+    const groupHasKey = (g: (typeof groups)[number]): boolean => {
+      const withHasKey = g as unknown as { hasKey?: () => boolean };
+      if (typeof withHasKey.hasKey === 'function') {
+        return withHasKey.hasKey();
+      }
+      return g.key !== null && g.key !== undefined && g.key.toString() !== '';
+    };
+    const hasGroups = groups.some(groupHasKey);
     const signature = JSON.stringify(
       hasGroups
         ? groups.map((g) => ({

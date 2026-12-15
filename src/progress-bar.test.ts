@@ -145,6 +145,7 @@ describe('ProgressBar', () => {
       sourceMode: 'manual',
       name: 'Water',
       initial: 0,
+      minimum: false,
       definitions: {
         [todayISO()]: { total: 3000, cadence: 'daily', invert: false },
       },

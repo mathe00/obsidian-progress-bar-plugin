@@ -67,7 +67,7 @@ describe('ProgressBarSettingTab', () => {
 
   it('renders every setting row plus inline documentation', () => {
     const { containerEl } = renderTab();
-    expect(containerEl.querySelectorAll('.setting-item')).toHaveLength(12);
+    expect(containerEl.querySelectorAll('.setting-item')).toHaveLength(15);
     expect(containerEl.textContent).toContain('Documentation');
     expect(containerEl.textContent).toContain('name: Progress');
   });

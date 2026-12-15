@@ -6,7 +6,11 @@
  * animation dropdown only accepts known modes.
  */
 
-import { PluginSettingTab, Setting } from 'obsidian';
+import {
+  PluginSettingTab,
+  Setting,
+  type SettingDefinitionItem,
+} from 'obsidian';
 import { type App } from 'obsidian';
 import {
   ANIMATION_MODES,
@@ -114,6 +118,7 @@ export class ProgressBarSettingTab extends PluginSettingTab {
     this.addHistoryViewSetting();
     this.addGraceDaysSetting();
     this.addVacationRangesSetting();
+    this.addLensSettings();
 
     containerEl.createEl('hr');
     this.renderDocumentation();
@@ -412,11 +417,14 @@ export class ProgressBarSettingTab extends PluginSettingTab {
       if (v === '') {
         return true;
       }
-      return v
-        .split(',')
-        .every((part) =>
-          /^\s*\d{4}-\d{2}-\d{2}\s*:\s*\d{4}-\d{2}-\d{2}\s*$/.test(part)
+      return v.split(',').every((part) => {
+        const m = /^\s*(\d{4}-\d{2}-\d{2})\s*:\s*(\d{4}-\d{2}-\d{2})\s*$/.exec(
+          part
         );
+        return (
+          m !== null && m[1] !== undefined && m[2] !== undefined && m[1] <= m[2]
+        );
+      });
     };
     new Setting(this.containerEl)
       .setName('Vacation Periods')
@@ -440,6 +448,245 @@ export class ProgressBarSettingTab extends PluginSettingTab {
             void this.persist();
           });
       });
+  }
+
+  private addLensSettings(): void {
+    new Setting(this.containerEl)
+      .setName('Lens Folder')
+      .setDesc(
+        'Notes in this folder get an auto-attached progress bar from frontmatter (empty = off).'
+      )
+      .addText((text) =>
+        text
+          .setPlaceholder('Books')
+          .setValue(this.plugin.settings.lensFolder)
+          .onChange((value) => {
+            this.plugin.settings.lensFolder = value.trim().replace(/\/+$/, '');
+            void this.persist();
+          })
+      );
+    new Setting(this.containerEl)
+      .setName('Lens Done Property')
+      .setDesc('Frontmatter property read as the lens bar value.')
+      .addText((text) =>
+        text
+          .setPlaceholder('done')
+          .setValue(this.plugin.settings.lensDoneProperty)
+          .onChange((value) => {
+            if (!isLegendTerm(value)) {
+              return;
+            }
+            this.plugin.settings.lensDoneProperty = value;
+            void this.persist();
+          })
+      );
+    new Setting(this.containerEl)
+      .setName('Lens Total Property')
+      .setDesc('Frontmatter property read as the lens bar total (100% value).')
+      .addText((text) =>
+        text
+          .setPlaceholder('total')
+          .setValue(this.plugin.settings.lensTotalProperty)
+          .onChange((value) => {
+            if (!isLegendTerm(value)) {
+              return;
+            }
+            this.plugin.settings.lensTotalProperty = value;
+            void this.persist();
+          })
+      );
+  }
+
+  /**
+   * Declarative settings (Obsidian 1.13+): same fields, searchable in
+   * Settings search. `display()` above remains the fallback renderer
+   * for older versions and keeps the blur-validation behaviour there;
+   * validators below mirror it for the declarative surface.
+   */
+  override getSettingDefinitions(): SettingDefinitionItem[] {
+    return [
+      {
+        name: 'Progress Term',
+        desc: 'Placeholder replaced by the current progress inside legend texts.',
+        control: {
+          type: 'text',
+          key: 'progressTerm',
+          placeholder: 'current_progress',
+          validate: (v: string) =>
+            isLegendTerm(v)
+              ? undefined
+              : 'Enter a single term without spaces or braces.',
+        },
+      },
+      {
+        name: 'Total Term',
+        desc: 'Placeholder replaced by the total inside legend texts.',
+        control: {
+          type: 'text',
+          key: 'totalTerm',
+          placeholder: 'total',
+          validate: (v: string) =>
+            isLegendTerm(v)
+              ? undefined
+              : 'Enter a single term without spaces or braces.',
+        },
+      },
+      {
+        name: 'Default Bar Color',
+        desc: 'Default fill color of the progress bar.',
+        control: {
+          type: 'color',
+          key: 'barColor',
+          validate: (v: string) =>
+            isCssColor(v) ? undefined : 'Enter a valid CSS color.',
+        },
+      },
+      {
+        name: 'Default Background Color',
+        desc: 'Default track color behind the bar fill.',
+        control: {
+          type: 'color',
+          key: 'backgroundColor',
+          validate: (v: string) =>
+            isCssColor(v) ? undefined : 'Enter a valid CSS color.',
+        },
+      },
+      {
+        name: 'Animation Type',
+        desc: 'Default animation applied to width changes.',
+        control: {
+          type: 'dropdown',
+          key: 'animation',
+          options: { instant: 'Instant', smooth: 'Smooth', wave: 'Wave' },
+        },
+      },
+      {
+        name: 'Transition Duration',
+        desc: 'CSS duration of the transition animation (e.g. "0.5s").',
+        control: {
+          type: 'text',
+          key: 'transitionDuration',
+          placeholder: '0.5s',
+          validate: (v: string) =>
+            isCssDuration(v)
+              ? undefined
+              : 'Enter a CSS duration like 0.5s or 200ms.',
+        },
+      },
+      {
+        name: 'Legend Font Size',
+        desc: 'Font size of the legend text (e.g. "0.8em").',
+        control: {
+          type: 'text',
+          key: 'legendFontSize',
+          placeholder: '0.8em',
+          validate: (v: string) =>
+            isCssFontSize(v)
+              ? undefined
+              : 'Enter a CSS font size like 0.8em or 14px.',
+        },
+      },
+      {
+        name: 'Total Value',
+        desc: 'Default value representing 100% of the bar.',
+        control: {
+          type: 'number',
+          key: 'total',
+          min: 1,
+          step: 1,
+          validate: (v: number) =>
+            Number.isInteger(v) && v > 0
+              ? undefined
+              : 'Enter a positive whole number.',
+        },
+      },
+      {
+        name: 'Enable Reset on Right Click',
+        desc: 'Allow resetting a progress bar to zero with a right-click, long-press, or the Home key.',
+        control: { type: 'toggle', key: 'enableResetOnRightClick' },
+      },
+      {
+        name: 'Default History View',
+        desc: 'Longitudinal view drawn under bars by default (per-bar historyView overrides).',
+        control: {
+          type: 'dropdown',
+          key: 'historyView',
+          options: {
+            none: 'None',
+            heatmap: 'Heatmap (12 weeks)',
+            chart: 'Chart (14 days)',
+          },
+        },
+      },
+      {
+        name: 'Default Grace Days',
+        desc: 'Missed days tolerated inside a {streak} before it breaks (0 = strict).',
+        control: {
+          type: 'number',
+          key: 'graceDays',
+          min: 0,
+          step: 1,
+          validate: (v: number) =>
+            Number.isInteger(v) && v >= 0
+              ? undefined
+              : 'Enter 0 or a positive whole number.',
+        },
+      },
+      {
+        name: 'Vacation Periods',
+        desc: 'Global streak-neutral windows, e.g. 2026-12-24:2027-01-02 (YYYY-MM-DD:YYYY-MM-DD).',
+        control: {
+          type: 'text',
+          key: 'vacationRanges',
+          placeholder: '2026-12-24:2027-01-02',
+          validate: (v: string) => {
+            const trimmed = v.trim();
+            if (trimmed === '') return undefined;
+            const valid = trimmed.split(',').every((part) => {
+              const m =
+                /^\s*(\d{4}-\d{2}-\d{2})\s*:\s*(\d{4}-\d{2}-\d{2})\s*$/.exec(
+                  part
+                );
+              return m !== null && (m[1] ?? '') <= (m[2] ?? '');
+            });
+            return valid
+              ? undefined
+              : 'Use YYYY-MM-DD:YYYY-MM-DD ranges separated by commas.';
+          },
+        },
+      },
+      {
+        name: 'Lens Folder',
+        desc: 'Notes in this folder get an auto-attached progress bar from frontmatter (empty = off).',
+        control: { type: 'folder', key: 'lensFolder' },
+      },
+      {
+        name: 'Lens Done Property',
+        desc: 'Frontmatter property read as the lens bar value.',
+        control: {
+          type: 'text',
+          key: 'lensDoneProperty',
+          placeholder: 'done',
+          validate: (v: string) =>
+            isLegendTerm(v)
+              ? undefined
+              : 'Enter a property name without spaces.',
+        },
+      },
+      {
+        name: 'Lens Total Property',
+        desc: 'Frontmatter property read as the lens bar total (100% value).',
+        control: {
+          type: 'text',
+          key: 'lensTotalProperty',
+          placeholder: 'total',
+          validate: (v: string) =>
+            isLegendTerm(v)
+              ? undefined
+              : 'Enter a property name without spaces.',
+        },
+      },
+    ];
   }
 
   // ------------------------------------------------------------------

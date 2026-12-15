@@ -282,6 +282,7 @@ const KNOWN_OPTION_KEYS: ReadonlySet<string> = new Set([
   'doneChars',
   'valueMap',
   'minimum',
+  'id',
   'from',
   'to',
   'periods',
@@ -519,6 +520,7 @@ export function resolveBarOptions(
     doneChars: raw['doneChars'] ?? 'xX',
     valueMapRaw: raw['valueMap'] ?? '',
     minimum,
+    id: sanitizeBarName(raw['id'] ?? ''),
     lifeFrom: dateOr('from'),
     lifeTo: dateOr('to'),
     periodsRaw: raw['periods'] ?? '',
@@ -888,10 +890,14 @@ export function buildBarBlock(options: {
   legend: string;
   color?: string;
   animation?: string;
+  /** Optional stable id (rename-proof identity). */
+  id?: string;
 }): string {
+  const cleanId = sanitizeBarName(options.id ?? '');
   const lines = [
     '```progress-bar',
     `name: ${options.name}`,
+    ...(cleanId !== '' ? [`id: ${cleanId}`] : []),
     'initialProgress: 0',
     `total: ${options.total}`,
     ...(options.color ? [`color: ${options.color}`] : []),

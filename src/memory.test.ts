@@ -81,6 +81,32 @@ describe('toMemoryEntry', () => {
     expect(toMemoryEntry({ progress: 'many' })).toBeUndefined();
   });
 
+  it('round-trips definitions and life-range snapshots (dialectic R5)', () => {
+    expect(
+      toMemoryEntry({
+        date: '2026-08-26',
+        progress: 3,
+        lifeFrom: '2026-08-01',
+        lifeTo: '2026-12-31',
+        definitions: {
+          '2026-08-25': { total: 100, cadence: 'daily', invert: false },
+          '2026-08-26': { total: 50, invert: true },
+          bogus: { total: 1 },
+          '2026-08-24': { nope: true },
+        },
+      })
+    ).toEqual({
+      date: '2026-08-26',
+      progress: 3,
+      lifeFrom: '2026-08-01',
+      lifeTo: '2026-12-31',
+      definitions: {
+        '2026-08-25': { total: 100, cadence: 'daily', invert: false },
+        '2026-08-26': { total: 50, invert: true },
+      },
+    });
+  });
+
   it('keeps only well-formed history days', () => {
     expect(
       toMemoryEntry({

@@ -455,6 +455,36 @@ describe('history, streaks and pace', () => {
     expect(streakWithGrace(history, '2026-01-15', 5)).toBe(2);
   });
 
+  it('excludes out-of-life days and applies prospective definitions', () => {
+    const history = {
+      '2026-01-01': 5,
+      '2026-01-02': 5,
+      '2026-01-03': 5,
+      '2026-01-04': 5,
+    };
+    // Life starts Jan 3: only Jan 3-4 can count.
+    expect(
+      streakWithGrace(history, '2026-01-04', 0, 1, false, undefined, [], {
+        from: '2026-01-03',
+        to: '',
+      })
+    ).toBe(2);
+    // Prospective invert flip on Jan 4: value 5 of total 100 counts as
+    // active only while inverted (5 < 100); days before use daily rule.
+    const withDefs = streakWithGrace(
+      history,
+      '2026-01-04',
+      0,
+      1,
+      false,
+      100,
+      [],
+      undefined,
+      { '2026-01-04': { total: 100, invert: true } }
+    );
+    expect(withDefs).toBe(4);
+  });
+
   it('derives pace fractions and labels', () => {
     const mid = new Date(2026, 0, 15, 0, 0, 0);
     expect(paceFraction('2026-01-01', '2026-01-31', mid)).toBeCloseTo(

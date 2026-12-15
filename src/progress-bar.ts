@@ -234,6 +234,31 @@ export class ProgressBar extends MarkdownRenderChild {
   private effectiveTotal: number;
   /** Recorded day history (today merged in-memory on change). */
   private history: Record<string, number> = {};
+  /** Snapshot fields as loaded from the memory entry (skip logic). */
+  private loadedSnapshot: {
+    total: number | undefined;
+    cadence: string | undefined;
+    invert: boolean | undefined;
+    graceDays: number | undefined;
+    lifeFrom: string | undefined;
+    lifeTo: string | undefined;
+    sourceMode: string | undefined;
+    name: string | undefined;
+    initial: number | undefined;
+    minimum: boolean | undefined;
+  } = {
+    total: undefined,
+    cadence: undefined,
+    invert: undefined,
+    graceDays: undefined,
+    lifeFrom: undefined,
+    lifeTo: undefined,
+    sourceMode: undefined,
+    name: undefined,
+    initial: undefined,
+    minimum: undefined,
+  };
+
   /** Prospective per-day definition snapshots from the memory entry. */
   private definitions: Record<
     string,
@@ -300,15 +325,26 @@ export class ProgressBar extends MarkdownRenderChild {
       // Time bars go stale across day/week boundaries without a
       // refresh trigger: recompute derived value once a minute.
       this.registerInterval(
-        window.setInterval(() => {
+        this.win().setInterval(() => {
           void this.refreshDerived();
         }, 60000)
       );
     }
   }
 
-  /** Stable persistence key: one bar is scoped to one note. */
+  /**
+   * Stable persistence key: one bar is scoped to one note. When the
+   * block carries a stable `id:`, the key follows the id so renames
+   * of the display name never orphan history (wave-6 Cardistry
+   * pattern); legacy name-keyed entries remain readable as fallback.
+   */
   private get memoryKey(): string {
+    return this.options.id !== ''
+      ? `${this.notePath}-id:${this.options.id}`
+      : `${this.notePath}-${this.options.name}`;
+  }
+
+  private get legacyMemoryKey(): string {
     return `${this.notePath}-${this.options.name}`;
   }
 
@@ -354,6 +390,9 @@ export class ProgressBar extends MarkdownRenderChild {
   override onunload(): void {
     const peers = ProgressBar.registry.get(this.notePath);
     peers?.delete(this.instanceId);
+    if (peers !== undefined && peers.size === 0) {
+      ProgressBar.registry.delete(this.notePath);
+    }
     // Siblings' {perfect} may flip when this bar leaves — refresh them.
     peers?.forEach((peer) => {
       peer.component.updateLegend();
@@ -412,9 +451,23 @@ export class ProgressBar extends MarkdownRenderChild {
    */
   private async loadInitialProgress(): Promise<number> {
     const data = await this.host.memory.load();
-    const entry = data[this.memoryKey];
+    const entry =
+      data[this.memoryKey] ??
+      (this.options.id !== '' ? data[this.legacyMemoryKey] : undefined);
     this.history = entry?.history ?? {};
     this.definitions = entry?.definitions ?? {};
+    this.loadedSnapshot = {
+      total: entry?.total,
+      cadence: entry?.cadence,
+      invert: entry?.invert,
+      graceDays: entry?.graceDays,
+      lifeFrom: entry?.lifeFrom,
+      lifeTo: entry?.lifeTo,
+      sourceMode: entry?.sourceMode,
+      name: entry?.name,
+      initial: entry?.initial,
+      minimum: entry?.minimum,
+    };
     if (this.options.sourceMode !== 'manual') {
       return this.loadDerivedProgress();
     }
@@ -489,7 +542,31 @@ export class ProgressBar extends MarkdownRenderChild {
     // Snapshot today's derived value so streaks/history stay truthful
     // across renders — but skip the write entirely when unchanged:
     // metadata-refresh storms must not rotate backups per event.
-    if (this.history[this.persistDate] !== clamped) {
+    const snapshot = this.loadedSnapshot;
+    const snapshotCurrent =
+      snapshot.total === this.effectiveTotal &&
+      snapshot.cadence === options.cadence &&
+      snapshot.invert === options.invert &&
+      snapshot.graceDays === options.graceDays &&
+      (snapshot.lifeFrom ?? '') === options.lifeFrom &&
+      (snapshot.lifeTo ?? '') === options.lifeTo &&
+      snapshot.sourceMode === options.sourceMode &&
+      snapshot.name === options.name &&
+      snapshot.initial === options.initialProgress &&
+      snapshot.minimum === options.minimum;
+    if (this.history[this.persistDate] !== clamped || !snapshotCurrent) {
+      this.loadedSnapshot = {
+        total: this.effectiveTotal,
+        cadence: options.cadence,
+        invert: options.invert,
+        graceDays: options.graceDays,
+        lifeFrom: options.lifeFrom === '' ? undefined : options.lifeFrom,
+        lifeTo: options.lifeTo === '' ? undefined : options.lifeTo,
+        sourceMode: options.sourceMode,
+        name: options.name,
+        initial: options.initialProgress,
+        minimum: options.minimum,
+      };
       void this.host.memory
         .recordProgress(this.memoryKey, this.persistDate, clamped, {
           graceDays: options.graceDays,
@@ -499,6 +576,8 @@ export class ProgressBar extends MarkdownRenderChild {
           sourceMode: options.sourceMode,
           name: options.name,
           initial: options.initialProgress,
+          minimum: options.minimum,
+          id: options.id === '' ? undefined : options.id,
           lifeFrom: options.lifeFrom,
           lifeTo: options.lifeTo,
         })
@@ -517,8 +596,8 @@ export class ProgressBar extends MarkdownRenderChild {
       typeof window !== 'undefined' &&
       (body.classList.contains('theme-dark') ||
         (!body.classList.contains('theme-light') &&
-          typeof window.matchMedia === 'function' &&
-          window.matchMedia('(prefers-color-scheme: dark)').matches));
+          typeof this.win().matchMedia === 'function' &&
+          this.win().matchMedia('(prefers-color-scheme: dark)').matches));
     return {
       fill:
         dark && this.options.colorDark !== ''
@@ -546,7 +625,7 @@ export class ProgressBar extends MarkdownRenderChild {
     containerEl.style.marginBottom = '1em';
 
     const colors = this.effectiveColors();
-    const trackEl = document.createElement('div');
+    const trackEl = this.doc().createElement('div');
     trackEl.style.display = 'flex';
     trackEl.style.alignItems = 'center';
     trackEl.style.backgroundColor = colors.track;
@@ -576,7 +655,7 @@ export class ProgressBar extends MarkdownRenderChild {
       : 'Click to increment · Right-click or long-press to reset · Arrow keys to adjust';
     this.trackEl = trackEl;
 
-    this.fillEl = document.createElement('div');
+    this.fillEl = this.doc().createElement('div');
     this.fillEl.style.height = '100%';
     this.fillEl.style.backgroundColor = colors.fill;
     this.applyTransition(this.fillEl);
@@ -589,7 +668,7 @@ export class ProgressBar extends MarkdownRenderChild {
       new Date()
     );
     if (expected !== null) {
-      const marker = document.createElement('div');
+      const marker = this.doc().createElement('div');
       marker.dataset['paceMarker'] = '';
       marker.title = 'Expected progress by today';
       marker.style.position = 'absolute';
@@ -604,7 +683,7 @@ export class ProgressBar extends MarkdownRenderChild {
     // Gear adjust button (24px AA target): the discoverable path to
     // steppers, exact values, any-date backfill, and reset. History
     // cells are display-only since this exists (dialectic O4).
-    const gearEl = document.createElement('button');
+    const gearEl = this.doc().createElement('button');
     gearEl.type = 'button';
     gearEl.dataset['gearButton'] = '';
     gearEl.textContent = '⚙';
@@ -629,7 +708,7 @@ export class ProgressBar extends MarkdownRenderChild {
     containerEl.appendChild(trackEl);
 
     if (this.options.legend !== '') {
-      this.legendEl = document.createElement('div');
+      this.legendEl = this.doc().createElement('div');
       this.legendEl.style.fontSize = this.options.legendFontSize;
       this.legendEl.style.textAlign = 'center';
       // Announce value changes to assistive tech (PERF-PROGRESS-A11Y).
@@ -662,11 +741,11 @@ export class ProgressBar extends MarkdownRenderChild {
     if (allWarnings.length === 0) {
       return;
     }
-    const warningEl = document.createElement('div');
+    const warningEl = this.doc().createElement('div');
     warningEl.className = 'progress-bar-warning';
     warningEl.style.fontSize = '0.85em';
     for (const warning of allWarnings) {
-      const row = document.createElement('div');
+      const row = this.doc().createElement('div');
       row.textContent = `Progress bar: ${warning}`;
       warningEl.appendChild(row);
     }
@@ -694,7 +773,7 @@ export class ProgressBar extends MarkdownRenderChild {
     const containerEl = this.containerEl;
     // Refresh path: drop the previous history node first.
     this.historyEl?.remove();
-    const wrap = document.createElement('div');
+    const wrap = this.doc().createElement('div');
     wrap.dataset['historyView'] = view;
     wrap.style.marginTop = '4px';
     this.historyEl = wrap;
@@ -705,12 +784,14 @@ export class ProgressBar extends MarkdownRenderChild {
       `${this.options.name} history — use the gear button to backfill a day`
     );
     const today = todayISO();
-    const valueOn = (date: string): number | undefined =>
-      date === today
-        ? this.progress
-        : this.history[
-            this.options.cadence === 'weekly' ? weekKeyOf(date) : date
-          ];
+    const valueOn = (date: string): number | undefined => {
+      const key = this.options.cadence === 'weekly' ? weekKeyOf(date) : date;
+      if (date === today) {
+        // A paused today (-1) stays paused in the view (D2 fix).
+        return this.history[key] === -1 ? -1 : this.progress;
+      }
+      return this.history[key];
+    };
 
     if (view === 'heatmap') {
       wrap.style.display = 'grid';
@@ -723,7 +804,7 @@ export class ProgressBar extends MarkdownRenderChild {
         const value = valueOn(date);
         // Display-only cell (gear modal owns backfill): not a tab stop
         // and not a sub-AA target, with the wrap carrying one label.
-        const cell = document.createElement('div');
+        const cell = this.doc().createElement('div');
         cell.dataset['historyCell'] = date;
         const outside = isOutsideLife(
           date,
@@ -764,7 +845,7 @@ export class ProgressBar extends MarkdownRenderChild {
       // inertly — never counted, clearly dashed as not-yet.
       for (let ahead = 1; ahead <= 7; ahead++) {
         const date = this.dateDaysAgo(-ahead);
-        const ghost = document.createElement('div');
+        const ghost = this.doc().createElement('div');
         ghost.dataset['futureCell'] = date;
         ghost.title = `${date}: upcoming`;
         ghost.style.width = '10px';
@@ -783,10 +864,16 @@ export class ProgressBar extends MarkdownRenderChild {
       for (let offset = 13; offset >= 0; offset--) {
         const date = this.dateDaysAgo(offset);
         const value = valueOn(date);
-        const bar = document.createElement('div');
+        const outside = isOutsideLife(
+          date,
+          this.options.lifeFrom,
+          this.options.lifeTo
+        );
+        const bar = this.doc().createElement('div');
         bar.dataset['historyCell'] = date;
-        const label =
-          value === undefined
+        const label = outside
+          ? `${date}: outside life range`
+          : value === undefined
             ? `${date}: no entry`
             : value === -1
               ? `${date}: paused`
@@ -794,17 +881,36 @@ export class ProgressBar extends MarkdownRenderChild {
         bar.title = label;
         bar.style.width = '10px';
         bar.style.backgroundColor = fillColor;
-        bar.style.opacity =
-          value === undefined ? '0.15' : value === -1 ? '0.35' : '0.85';
+        bar.style.opacity = outside
+          ? '0'
+          : value === undefined
+            ? '0.15'
+            : value === -1
+              ? '0.35'
+              : '0.85';
         const rawChartPct = percentOf(
           value !== undefined && value >= 0 ? value : 0,
           this.effectiveTotal
         );
-        bar.style.height = `${Math.max(
-          4,
-          this.options.invert ? 100 - rawChartPct : rawChartPct
-        )}%`;
+        bar.style.height = outside
+          ? '0%'
+          : `${Math.max(
+              4,
+              this.options.invert ? 100 - rawChartPct : rawChartPct
+            )}%`;
         wrap.appendChild(bar);
+      }
+      for (let ahead = 1; ahead <= 7; ahead++) {
+        const date = this.dateDaysAgo(-ahead);
+        const ghost = this.doc().createElement('div');
+        ghost.dataset['futureCell'] = date;
+        ghost.title = `${date}: upcoming`;
+        ghost.style.width = '10px';
+        ghost.style.height = '100%';
+        ghost.style.border = '1px dashed var(--text-muted, #999)';
+        ghost.style.boxSizing = 'border-box';
+        ghost.style.opacity = '0.45';
+        wrap.appendChild(ghost);
       }
     }
     // History sits below the legend when present, else below warnings:
@@ -837,6 +943,8 @@ export class ProgressBar extends MarkdownRenderChild {
         sourceMode: this.options.sourceMode,
         name: this.options.name,
         initial: this.options.initialProgress,
+        minimum: this.options.minimum,
+        id: this.options.id === '' ? undefined : this.options.id,
         lifeFrom: this.options.lifeFrom,
         lifeTo: this.options.lifeTo,
       })
@@ -893,12 +1001,25 @@ export class ProgressBar extends MarkdownRenderChild {
     this.updateLegend();
   }
 
+  /**
+   * Owner document/window of this bar's container (native-interface
+   * popouts render in their own document — always create via the
+   * element's own doc/win, never the global document).
+   */
+  private doc(): Document {
+    return this.containerEl.ownerDocument ?? document;
+  }
+
+  private win(): Window {
+    return this.doc().defaultView ?? window;
+  }
+
   /** Honour the OS/browser reduced-motion preference (A11Y-REDUCED-MOTION). */
   private prefersReducedMotion(): boolean {
     return (
       typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      typeof this.win().matchMedia === 'function' &&
+      this.win().matchMedia('(prefers-reduced-motion: reduce)').matches
     );
   }
 
@@ -967,9 +1088,12 @@ export class ProgressBar extends MarkdownRenderChild {
     // Built-in computed terms (SOTA): {streak}, {pace}, {eta}, {perDay},
     // {trend7}, {trend30}, {perfect}.
     const today = todayISO();
+    // Paused today (-1 in history) must not be overwritten by the
+    // live progress merge, or the legend counts it as active (D2).
     const mergedHistory = {
       ...this.history,
-      [this.persistDate]: this.progress,
+      [this.persistDate]:
+        this.history[this.persistDate] === -1 ? -1 : this.progress,
     };
     const streak = streakWithGrace(
       mergedHistory,
@@ -1094,6 +1218,11 @@ export class ProgressBar extends MarkdownRenderChild {
         this.dragStartX = event.clientX;
         this.dragging = false;
         if (!this.host.settings.enableResetOnRightClick) {
+          return;
+        }
+        // Long-press reset is a touch/pen gesture: mouse press-and-hold
+        // must not surprise-reset (right-click already serves mouse).
+        if (event.pointerType === 'mouse') {
           return;
         }
         clearPressTimer();
@@ -1268,7 +1397,7 @@ export class ProgressBar extends MarkdownRenderChild {
       `Progress reset to ${target} (${this.options.name})`,
       15000
     );
-    const undoButton = document.createElement('button');
+    const undoButton = this.doc().createElement('button');
     undoButton.textContent = 'Undo';
     undoButton.className = 'progress-bar-undo';
     undoButton.setAttribute('aria-label', `Undo reset of ${this.options.name}`);
@@ -1344,6 +1473,8 @@ export class ProgressBar extends MarkdownRenderChild {
         sourceMode: this.options.sourceMode,
         name: this.options.name,
         initial: this.options.initialProgress,
+        minimum: this.options.minimum,
+        id: this.options.id === '' ? undefined : this.options.id,
         lifeFrom: this.options.lifeFrom,
         lifeTo: this.options.lifeTo,
       })
