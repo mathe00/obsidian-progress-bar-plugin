@@ -19,6 +19,7 @@ import { ProgressBarSettingTab } from './settings';
 import { InsertBarModal } from './insert-modal';
 import { SentenceLogModal } from './sentence-modal';
 import { ProgressBasesView } from './bases-view';
+import { livePreviewExtension } from './live-preview';
 import { normalizePluginSettings } from './types';
 import {
   buildBarBlock,
@@ -131,6 +132,9 @@ export default class ProgressBarsPlugin
       el.insertBefore(wrap, el.firstChild);
       ctx.addChild(new ProgressBar(this, source, ctx.sourcePath, wrap));
     });
+
+    // Live Preview: fences render as real bars while editing too.
+    this.registerEditorExtension(livePreviewExtension(this));
 
     this.addSettingTab(new ProgressBarSettingTab(this.app, this));
 

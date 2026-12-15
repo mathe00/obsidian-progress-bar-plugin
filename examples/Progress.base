@@ -1,0 +1,14 @@
+filters:
+  and:
+    - file.ext == "md"
+    - done != null
+properties:
+  done:
+    displayName: Done
+  total:
+    displayName: Total
+views:
+  - type: interactive-progress-bar:bars
+    name: Progress
+    doneProperty: note.done
+    totalProperty: note.total

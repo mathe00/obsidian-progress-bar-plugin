@@ -29,6 +29,51 @@ export class SentenceLogModal extends Modal {
       text: 'Log it',
       cls: 'mod-cta',
     });
+    // Voice check-in (outsider P4): mic button only where the Web
+    // Speech API exists; transcript lands in the same text field and
+    // still goes through the Log it confirmation — never auto-submits.
+    const speechWindow = window as unknown as {
+      SpeechRecognition?: new () => {
+        lang: string;
+        onresult:
+          | ((event: {
+              results: ArrayLike<ArrayLike<{ transcript: string }>>;
+            }) => void)
+          | null;
+        start: () => void;
+      };
+      webkitSpeechRecognition?: new () => {
+        lang: string;
+        onresult:
+          | ((event: {
+              results: ArrayLike<ArrayLike<{ transcript: string }>>;
+            }) => void)
+          | null;
+        start: () => void;
+      };
+    };
+    const Recognition =
+      speechWindow.SpeechRecognition ?? speechWindow.webkitSpeechRecognition;
+    if (Recognition !== undefined) {
+      const mic = contentEl.createEl('button', { text: '🎤 Speak' });
+      mic.setAttribute('aria-label', 'Dictate the sentence');
+      mic.addEventListener('click', () => {
+        try {
+          const recognition = new Recognition();
+          recognition.lang = navigator.language;
+          recognition.onresult = (event) => {
+            const transcript = event.results[0]?.[0]?.transcript ?? '';
+            if (transcript !== '') {
+              input.value = transcript;
+              input.focus();
+            }
+          };
+          recognition.start();
+        } catch {
+          input.focus();
+        }
+      });
+    }
     const submit = (): void => {
       const text = input.value.trim();
       if (text !== '') {
