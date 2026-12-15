@@ -1004,6 +1004,88 @@ describe('ProgressBar', () => {
     ).toHaveLength(0);
   });
 
+  it('never writes the status property for >100 thresholds (R9)', async () => {
+    const writeBack = vi.fn(
+      (_path: string, _key: string, _value: number | string) =>
+        Promise.resolve()
+    );
+    const { host } = createHost();
+    host.writePropertyValue = writeBack;
+    const { containerEl } = await mount(
+      'name: Far\ntotal: 100\nincrement: 5\nstatusTo: mood\nstatusRules: 150:Done',
+      host
+    );
+    const { trackEl } = queryFill(containerEl);
+    trackEl.dispatchEvent(new MouseEvent('click', { button: 0 }));
+    await flush();
+    await flush();
+    expect(
+      writeBack.mock.calls.filter((call) => call[1] === 'mood')
+    ).toHaveLength(0);
+  });
+
+  it('does not let a stale refresh shrink the denominator (R9 F1)', async () => {
+    const { host } = createHost();
+    const fresh = '- [x] a\n- [x] b\n- [x] c\n- [ ] d';
+    const stale = '- [x] a\n- [ ] b';
+    let calls = 0;
+    let resolveStale: (content: string) => void = () => undefined;
+    host.readNoteContent = () => {
+      calls += 1;
+      if (calls === 2) {
+        return new Promise<string>((resolve) => {
+          resolveStale = resolve;
+        });
+      }
+      return Promise.resolve(fresh);
+    };
+    const { containerEl, bar } = await mount(
+      'name: Denom\nsource: tasks\nlegend: {current_progress}/{total}',
+      host
+    );
+    const staleRefresh = bar.refreshDerived();
+    const freshRefresh = bar.refreshDerived();
+    await freshRefresh;
+    resolveStale(stale);
+    await staleRefresh;
+    await flush();
+    // Force the legend repaint a sibling interaction would trigger.
+    (bar as unknown as { updateLegend(): void }).updateLegend();
+    const legendEl = Array.from(containerEl.children).at(-1) as HTMLElement;
+    expect(legendEl.innerText).toContain('3/4');
+  });
+
+  it('stays silent on reset after unload and says so on late Undo (R9 Claim 3)', async () => {
+    const { host } = createHost();
+    const { containerEl, bar } = await mount(
+      'name: HonestReset\ninitialProgress: 50',
+      host
+    );
+    const { trackEl } = queryFill(containerEl);
+    trackEl.dispatchEvent(new MouseEvent('contextmenu'));
+    await flush();
+    const resetNotice = Array.from(
+      document.querySelectorAll<HTMLElement>('.notice')
+    ).find((el) => el.textContent?.includes('HonestReset'));
+    expect(resetNotice).toBeDefined();
+    bar.onunload();
+    resetNotice
+      ?.querySelector<HTMLButtonElement>('.progress-bar-undo')
+      ?.dispatchEvent(new MouseEvent('click'));
+    await flush();
+    const honest = Array.from(document.querySelectorAll('.notice')).some((el) =>
+      el.textContent?.includes('was not undone')
+    );
+    expect(honest).toBe(true);
+    // A reset attempted on the dead bar must not claim success either.
+    (bar as unknown as { resetProgress(): void }).resetProgress();
+    await flush();
+    const falseClaim = Array.from(document.querySelectorAll('.notice')).some(
+      (el) => el.textContent?.includes('Progress reset to 0 (HonestReset)')
+    );
+    expect(falseClaim).toBe(false);
+  });
+
   it('renders {eta}, {perDay}, and {trend7} from recorded history', async () => {
     const { host, adapter } = createHost();
     const history: Record<string, number> = {};

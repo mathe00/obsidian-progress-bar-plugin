@@ -668,12 +668,25 @@ describe('statusRules validation (R8 D4)', () => {
     expect(hasValidStatusRule('10:Started,50:Done')).toBe(true);
     expect(hasValidStatusRule('garbage')).toBe(false);
     expect(hasValidStatusRule('')).toBe(false);
+    // R9: unreachable thresholds and blank labels are not valid rules.
+    expect(hasValidStatusRule('150:Done')).toBe(false);
+    expect(hasValidStatusRule('100:   ')).toBe(false);
+    expect(hasValidStatusRule('0:Todo,150:Done')).toBe(true);
   });
 
   it('warns at parse time when statusRules has no valid entry', () => {
     const settings = createDefaultSettings();
     const options = resolveBarOptions(
       'name: B\nstatusRules: garbage',
+      settings
+    );
+    expect(options.warnings.join(' ')).toContain('invalid statusRules');
+  });
+
+  it('warns at parse time for unreachable >100 thresholds (R9)', () => {
+    const settings = createDefaultSettings();
+    const options = resolveBarOptions(
+      'name: B\nstatusRules: 150:Done',
       settings
     );
     expect(options.warnings.join(' ')).toContain('invalid statusRules');

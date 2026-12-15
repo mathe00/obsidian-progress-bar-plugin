@@ -189,7 +189,10 @@ Every key is optional except when noted; missing values fall back to Settings de
 | `legendFontSize` | Settings font size | CSS font size, e.g. `0.8em` |
 | `source` | `manual` | `manual`, `time`, `tasks`, `property`, `rollup`, or `table` — where the value comes from |
 | `timeRange` | `day` | For `source: time`: `day`, `week`, `month`, `year`, or `custom` with `start`/`end` |
-| `property` | *(required for property)* | Frontmatter key read by `source: property` |
+| `property` | *(required for property/rollup)* | Frontmatter key read by `source: property`, summed across tagged notes by `source: rollup` |
+| `tagFilter` | *(none)* | Tag (with or without `#`) whose notes `source: rollup` sums |
+| `tableRowKey` | *(none)* | First-column row label read by `source: table` (`done`/`total` header columns) |
+| `statusTo` / `statusRules` | *(none)* | Frontmatter key receiving the threshold label on manual changes; rules like `100:Finished,50:Reading` (0–100 thresholds) |
 | `taskFilter` | *(all tasks)* | Substring filter for `source: tasks` lines (case-insensitive) |
 | `startDate` / `deadline` | *(empty)* | Pace window (`YYYY-MM-DD`); enables the marker and `{pace}` |
 | `graceDays` | Settings grace | Missed days tolerated inside a `{streak}` |
@@ -234,7 +237,7 @@ Defaults for every option above live in **Settings → Interactive Progress Bar 
 
 ---
 
-### Derived bars (time, tasks, property)
+### Derived bars (time, tasks, property, rollup, table)
 
 Set `source` to project a value instead of storing one. Derived bars are read-only (`aria-readonly`, clicks explain themselves in the tooltip) and snapshot today's derived value into history on every render, so streaks stay truthful.
 

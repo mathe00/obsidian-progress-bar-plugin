@@ -1173,11 +1173,22 @@ export function parseSentenceLog(text: string): SentenceLog | null {
  * ("100:Finished,50:Reading,0:To read"): the highest threshold
  * <= percent wins; '' when no rule matches.
  */
-/** True when a statusRules string holds at least one `percent:Label` entry. */
+/**
+ * True when a statusRules string holds at least one reachable entry:
+ * a 0–100 threshold with a non-blank label (dialectic R9: a `150:Done`
+ * entry is syntactically valid yet can never match a percent, and
+ * composing it with the below-lowest '' write wiped the property on
+ * every change with no warning — a bare `100:   ` was likewise valid).
+ */
 export function hasValidStatusRule(rulesRaw: string): boolean {
-  return rulesRaw
-    .split(',')
-    .some((part) => /^\s*\d+(?:\.\d+)?\s*:\s*(.+?)\s*$/.test(part));
+  return rulesRaw.split(',').some((part) => {
+    const match = /^\s*(\d+(?:\.\d+)?)\s*:\s*(.*?)\s*$/.exec(part);
+    if (match?.[1] === undefined || match[2] === undefined) {
+      return false;
+    }
+    const threshold = Number.parseFloat(match[1]);
+    return threshold <= 100 && match[2].trim() !== '';
+  });
 }
 
 export function statusForPercent(percent: number, rulesRaw: string): string {

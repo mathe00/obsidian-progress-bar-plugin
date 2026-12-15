@@ -522,6 +522,11 @@ export class ProgressBar extends MarkdownRenderChild {
     const seq = ++this.derivedLoadSeq;
     const options = this.options;
     let derived = options.initialProgress;
+    // Deferred paint state (R9 F1): a stale load must not mutate
+    // effectiveTotal or runtimeWarnings after the fresh paint — both
+    // are applied only past the sequence guard below.
+    let pendingTotal: number | null = null;
+    const pendingWarnings: string[] = [];
     switch (options.sourceMode) {
       case 'time': {
         const fraction = timeFraction(
@@ -542,11 +547,11 @@ export class ProgressBar extends MarkdownRenderChild {
           options.doneChars
         );
         if (counts.total === 0) {
-          this.pushRuntimeWarning(
+          pendingWarnings.push(
             `no tasks found${options.taskFilter !== '' ? ` matching "${options.taskFilter}"` : ''} in ${this.sourceNotePath}`
           );
         }
-        this.effectiveTotal = counts.total > 0 ? counts.total : options.total;
+        pendingTotal = counts.total > 0 ? counts.total : options.total;
         derived = counts.done;
         break;
       }
@@ -570,7 +575,7 @@ export class ProgressBar extends MarkdownRenderChild {
         if (Number.isFinite(numeric)) {
           derived = numeric;
         } else {
-          this.pushRuntimeWarning(
+          pendingWarnings.push(
             `property "${options.propertyName}" is missing or not numeric`
           );
         }
@@ -578,7 +583,7 @@ export class ProgressBar extends MarkdownRenderChild {
       }
       case 'rollup': {
         if (options.tagFilter === '') {
-          this.pushRuntimeWarning('rollup needs a tagFilter');
+          pendingWarnings.push('rollup needs a tagFilter');
         }
         derived =
           (await this.host.sumPropertyAcrossTag?.(
@@ -592,11 +597,11 @@ export class ProgressBar extends MarkdownRenderChild {
           (await this.host.readNoteContent?.(this.sourceNotePath)) ?? '';
         const parsed = parseTableProgress(content, options.tableRowKey);
         if (parsed === undefined) {
-          this.pushRuntimeWarning(
+          pendingWarnings.push(
             `no table row "${options.tableRowKey}" in ${this.sourceNotePath}`
           );
         } else {
-          this.effectiveTotal = parsed.total > 0 ? parsed.total : options.total;
+          pendingTotal = parsed.total > 0 ? parsed.total : options.total;
           derived = parsed.done;
         }
         break;
@@ -604,13 +609,20 @@ export class ProgressBar extends MarkdownRenderChild {
       case 'manual':
         break;
     }
-    const clamped = clampToTotal(derived, this.effectiveTotal);
+    const loadTotal = pendingTotal ?? this.effectiveTotal;
+    const clamped = clampToTotal(derived, loadTotal);
     if (this.cancelled || seq !== this.derivedLoadSeq) {
       // Unloaded mid-load: a dead bar must not persist snapshots or
       // rotate history after unload (the other half of R7 A3). A newer
       // load superseded this one: its snapshot must not overwrite the
-      // fresher read's history either (R8 D2).
+      // fresher read's history either (R8 D2), and its pending total/
+      // warnings are discarded instead of mutating settled paint
+      // state (R9 F1).
       return clamped;
+    }
+    this.effectiveTotal = loadTotal;
+    for (const warning of pendingWarnings) {
+      this.pushRuntimeWarning(warning);
     }
     // Snapshot today's derived value so streaks/history stay truthful
     // across renders — but skip the write entirely when unchanged:
@@ -1466,8 +1478,10 @@ export class ProgressBar extends MarkdownRenderChild {
    */
   private resetProgress(fromKeyboard = false): void {
     // Derived bars are read-only (M2): a reset gesture must not claim
-    // a reset happened — no Notice, no Undo, no focus theft.
-    if (this.isDerived) {
+    // a reset happened — no Notice, no Undo, no focus theft. A dead
+    // bar (unloaded) likewise stays silent instead of claiming a
+    // reset it will not persist (R9 Claim 3).
+    if (this.isDerived || this.cancelled) {
       return;
     }
     const previous = this.progress;
@@ -1487,6 +1501,17 @@ export class ProgressBar extends MarkdownRenderChild {
     notice.noticeEl.appendChild(undoButton);
     // Repo rule: DOM events via registerDomEvent, never raw listeners.
     this.registerDomEvent(undoButton, 'click', () => {
+      if (this.cancelled) {
+        // Honest Undo after unload (R9 Claim 3): the guarded
+        // setProgress would silently drop the restore — say so
+        // instead of pretending the reset was undone.
+        new Notice(
+          `Bar closed — reset of ${this.options.name} was not undone`,
+          8000
+        );
+        notice.hide();
+        return;
+      }
       this.setProgress(previous);
       notice.hide();
     });
