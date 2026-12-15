@@ -28,6 +28,7 @@ import {
   streakWithGrace,
   stripQuotes,
   hasValidStatusRule,
+  statusForPercent,
   sumPropertyAcrossTag,
   timeFraction,
   todayISO,
@@ -681,6 +682,13 @@ describe('statusRules validation (R8 D4)', () => {
       settings
     );
     expect(options.warnings.join(' ')).toContain('invalid statusRules');
+  });
+
+  it('never selects a blank label in mixed sets (R10)', () => {
+    expect(statusForPercent(100, '50:Started,100:   ')).toBe('Started');
+    expect(statusForPercent(100, '100:   ,50:Half')).toBe('Half');
+    expect(statusForPercent(60, '50:  ,0:Todo')).toBe('Todo');
+    expect(statusForPercent(100, '100:   ')).toBe('');
   });
 
   it('warns at parse time for unreachable >100 thresholds (R9)', () => {

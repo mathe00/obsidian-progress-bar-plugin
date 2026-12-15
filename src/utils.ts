@@ -1199,6 +1199,13 @@ export function statusForPercent(percent: number, rulesRaw: string): string {
     if (match?.[1] === undefined || match[2] === undefined) {
       continue;
     }
+    // Per-entry parity with hasValidStatusRule (R10): a trim-empty
+    // label is invalid and must never win selection — in a mixed set
+    // it shadowed the valid label and wrote whitespace over the
+    // status property, the sole-entry wipe class in mixed form.
+    if (match[2].trim() === '') {
+      continue;
+    }
     const threshold = Number.parseFloat(match[1]);
     if (percent >= threshold && threshold > bestThreshold) {
       bestThreshold = threshold;

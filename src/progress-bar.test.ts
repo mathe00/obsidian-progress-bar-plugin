@@ -1086,6 +1086,24 @@ describe('ProgressBar', () => {
     expect(falseClaim).toBe(false);
   });
 
+  it('writes the valid label when a mixed set has a blank top entry (R10)', async () => {
+    const writeBack = vi.fn(
+      (_path: string, _key: string, _value: number | string) =>
+        Promise.resolve()
+    );
+    const { host } = createHost();
+    host.writePropertyValue = writeBack;
+    const { containerEl } = await mount(
+      'name: Mixed\ntotal: 100\ninitialProgress: 95\nincrement: 5\nstatusTo: mood\nstatusRules: "50:Started,100:   "',
+      host
+    );
+    const { trackEl } = queryFill(containerEl);
+    trackEl.dispatchEvent(new MouseEvent('click', { button: 0 }));
+    await flush();
+    await flush();
+    expect(writeBack).toHaveBeenCalledWith('notes/today.md', 'mood', 'Started');
+  });
+
   it('renders {eta}, {perDay}, and {trend7} from recorded history', async () => {
     const { host, adapter } = createHost();
     const history: Record<string, number> = {};
