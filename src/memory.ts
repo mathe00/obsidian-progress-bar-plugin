@@ -104,6 +104,10 @@ export function toMemoryEntry(value: unknown): MemoryEntry | undefined {
   if (typeof name === 'string' && name !== '') {
     entry.name = name;
   }
+  const initial = fields.get('initial');
+  if (typeof initial === 'number' && Number.isFinite(initial) && initial >= 0) {
+    entry.initial = initial;
+  }
   return entry;
 }
 
@@ -306,6 +310,9 @@ export class ProgressMemoryStore {
       invert?: boolean;
       sourceMode?: 'manual' | 'time' | 'tasks' | 'property';
       name?: string;
+      initial?: number;
+      lifeFrom?: string;
+      lifeTo?: string;
     }
   ): Promise<{ status: 'recorded'; value: number } | { status: 'refused' }> {
     return this.enqueue(async () => {
@@ -349,6 +356,26 @@ export class ProgressMemoryStore {
       if (sourceMode !== undefined) entry.sourceMode = sourceMode;
       const entryName = meta?.name ?? current?.name;
       if (entryName !== undefined) entry.name = entryName;
+      const initial = meta?.initial ?? current?.initial;
+      if (initial !== undefined) entry.initial = initial;
+      const lifeFrom = meta?.lifeFrom ? meta.lifeFrom : current?.lifeFrom;
+      if (lifeFrom !== undefined) entry.lifeFrom = lifeFrom;
+      const lifeTo = meta?.lifeTo ? meta.lifeTo : current?.lifeTo;
+      if (lifeTo !== undefined) entry.lifeTo = lifeTo;
+      if (
+        meta?.total !== undefined ||
+        meta?.cadence !== undefined ||
+        meta?.invert !== undefined
+      ) {
+        entry.definitions = {
+          ...(current?.definitions ?? {}),
+          [date]: {
+            ...(meta.total !== undefined ? { total: meta.total } : {}),
+            ...(meta.cadence !== undefined ? { cadence: meta.cadence } : {}),
+            ...(meta.invert !== undefined ? { invert: meta.invert } : {}),
+          },
+        };
+      }
       data[memoryKey] = entry;
       if (!(await this.save(data))) {
         throw new Error(`${MEMORY_FILE_NAME} write failed verification`);
@@ -368,6 +395,9 @@ export class ProgressMemoryStore {
       invert?: boolean;
       sourceMode?: 'manual' | 'time' | 'tasks' | 'property';
       name?: string;
+      initial?: number;
+      lifeFrom?: string;
+      lifeTo?: string;
     }
   ): Promise<void> {
     await this.updateEntry(memoryKey, (current) => {
@@ -415,6 +445,32 @@ export class ProgressMemoryStore {
       const entryName = meta?.name ?? current?.name;
       if (entryName !== undefined) {
         entry.name = entryName;
+      }
+      const initial = meta?.initial ?? current?.initial;
+      if (initial !== undefined) {
+        entry.initial = initial;
+      }
+      const lifeFrom = meta?.lifeFrom ? meta.lifeFrom : current?.lifeFrom;
+      if (lifeFrom !== undefined) {
+        entry.lifeFrom = lifeFrom;
+      }
+      const lifeTo = meta?.lifeTo ? meta.lifeTo : current?.lifeTo;
+      if (lifeTo !== undefined) {
+        entry.lifeTo = lifeTo;
+      }
+      if (
+        meta?.total !== undefined ||
+        meta?.cadence !== undefined ||
+        meta?.invert !== undefined
+      ) {
+        entry.definitions = {
+          ...(current?.definitions ?? {}),
+          [date]: {
+            ...(meta.total !== undefined ? { total: meta.total } : {}),
+            ...(meta.cadence !== undefined ? { cadence: meta.cadence } : {}),
+            ...(meta.invert !== undefined ? { invert: meta.invert } : {}),
+          },
+        };
       }
       return entry;
     });

@@ -25,9 +25,12 @@ import {
   countTasks,
   dailyNeeded,
   nextProgressAfterClick,
+  isOutsideLife,
   paceFraction,
   paceLabel,
+  parseLifePeriods,
   parseVacationRanges,
+  periodLabelOn,
   parseValueMap,
   percentOf,
   projectedEtaDate,
@@ -231,6 +234,11 @@ export class ProgressBar extends MarkdownRenderChild {
   private effectiveTotal: number;
   /** Recorded day history (today merged in-memory on change). */
   private history: Record<string, number> = {};
+  /** Prospective per-day definition snapshots from the memory entry. */
+  private definitions: Record<
+    string,
+    { total?: number; cadence?: 'daily' | 'weekly'; invert?: boolean }
+  > = {};
   /** Runtime warnings (derived-source failures) shown like parse warnings. */
   private runtimeWarnings: string[] = [];
   /** Pending long-press (touch reset) timer; null when not pressing. */
@@ -288,6 +296,15 @@ export class ProgressBar extends MarkdownRenderChild {
     ProgressBar.instances.add(this);
     this.render();
     this.registerEvents();
+    if (this.options.sourceMode === 'time') {
+      // Time bars go stale across day/week boundaries without a
+      // refresh trigger: recompute derived value once a minute.
+      this.registerInterval(
+        window.setInterval(() => {
+          void this.refreshDerived();
+        }, 60000)
+      );
+    }
   }
 
   /** Stable persistence key: one bar is scoped to one note. */
@@ -335,7 +352,12 @@ export class ProgressBar extends MarkdownRenderChild {
   }
 
   override onunload(): void {
-    ProgressBar.registry.get(this.notePath)?.delete(this.instanceId);
+    const peers = ProgressBar.registry.get(this.notePath);
+    peers?.delete(this.instanceId);
+    // Siblings' {perfect} may flip when this bar leaves — refresh them.
+    peers?.forEach((peer) => {
+      peer.component.updateLegend();
+    });
     ProgressBar.instances.delete(this);
     if (this.pressTimer !== null) {
       clearTimeout(this.pressTimer);
@@ -392,6 +414,7 @@ export class ProgressBar extends MarkdownRenderChild {
     const data = await this.host.memory.load();
     const entry = data[this.memoryKey];
     this.history = entry?.history ?? {};
+    this.definitions = entry?.definitions ?? {};
     if (this.options.sourceMode !== 'manual') {
       return this.loadDerivedProgress();
     }
@@ -473,6 +496,9 @@ export class ProgressBar extends MarkdownRenderChild {
         invert: options.invert,
         sourceMode: options.sourceMode,
         name: options.name,
+        initial: options.initialProgress,
+        lifeFrom: options.lifeFrom,
+        lifeTo: options.lifeTo,
       })
       .catch(() => undefined);
     this.history = recordHistoryValue(this.history, this.persistDate, clamped);
@@ -688,6 +714,7 @@ export class ProgressBar extends MarkdownRenderChild {
       wrap.style.gridTemplateColumns = 'repeat(12, 10px)';
       wrap.style.gap = '2px';
       wrap.style.justifyContent = 'center';
+      const periods = parseLifePeriods(this.options.periodsRaw);
       for (let offset = 83; offset >= 0; offset--) {
         const date = this.dateDaysAgo(offset);
         const value = valueOn(date);
@@ -695,25 +722,54 @@ export class ProgressBar extends MarkdownRenderChild {
         // and not a sub-AA target, with the wrap carrying one label.
         const cell = document.createElement('div');
         cell.dataset['historyCell'] = date;
-        const label =
-          value === undefined
+        const outside = isOutsideLife(
+          date,
+          this.options.lifeFrom,
+          this.options.lifeTo
+        );
+        const periodLabel = periodLabelOn(date, periods);
+        const label = outside
+          ? `${date}: outside ${periodLabel !== '' ? `(${periodLabel}) ` : ''}life range`
+          : value === undefined
             ? `${date}: no entry`
             : value === -1
               ? `${date}: paused`
               : `${date}: ${value}`;
-        cell.title = label;
+        cell.title =
+          periodLabel !== '' && !outside ? `${label} · ${periodLabel}` : label;
         cell.style.width = '10px';
         cell.style.height = '10px';
         cell.style.backgroundColor = fillColor;
         const rawPct = percentOf(value ?? 0, this.effectiveTotal);
         const completionPct = this.options.invert ? 100 - rawPct : rawPct;
-        cell.style.opacity =
-          value === undefined
+        cell.style.opacity = outside
+          ? '0'
+          : value === undefined
             ? '0.12'
             : value === -1
               ? '0.35'
               : `${0.25 + 0.75 * (completionPct / 100)}`;
+        if (
+          date === this.options.lifeFrom ||
+          periods.some((p) => p.date === date)
+        ) {
+          cell.style.outline = '1px solid var(--interactive-accent, #4c6ef5)';
+        }
         wrap.appendChild(cell);
+      }
+      // Ghost future cells (SOTA wave 4): next 7 days are previewed
+      // inertly — never counted, clearly dashed as not-yet.
+      for (let ahead = 1; ahead <= 7; ahead++) {
+        const date = this.dateDaysAgo(-ahead);
+        const ghost = document.createElement('div');
+        ghost.dataset['futureCell'] = date;
+        ghost.title = `${date}: upcoming`;
+        ghost.style.width = '10px';
+        ghost.style.height = '10px';
+        ghost.style.border = '1px dashed var(--text-muted, #999)';
+        ghost.style.boxSizing = 'border-box';
+        ghost.style.opacity = '0.45';
+        wrap.appendChild(ghost);
       }
     } else {
       // chart: 14 vertical bars, today rightmost.
@@ -777,6 +833,9 @@ export class ProgressBar extends MarkdownRenderChild {
         invert: this.options.invert,
         sourceMode: this.options.sourceMode,
         name: this.options.name,
+        initial: this.options.initialProgress,
+        lifeFrom: this.options.lifeFrom,
+        lifeTo: this.options.lifeTo,
       })
       .then(() => {
         this.history = recordHistoryValue(this.history, dateKey, recorded);
@@ -916,7 +975,9 @@ export class ProgressBar extends MarkdownRenderChild {
       this.options.cadence === 'weekly' ? 7 : 1,
       this.options.invert,
       this.effectiveTotal,
-      parseVacationRanges(this.host.settings.vacationRanges)
+      parseVacationRanges(this.host.settings.vacationRanges),
+      { from: this.options.lifeFrom, to: this.options.lifeTo },
+      this.definitions
     );
     const expected = paceFraction(
       this.options.startDate,
@@ -962,7 +1023,7 @@ export class ProgressBar extends MarkdownRenderChild {
         fmtTrend(
           trendDelta(
             mergedHistory,
-            today,
+            this.options.cadence === 'weekly' ? weekKeyOf(today) : today,
             7,
             this.effectiveTotal,
             this.options.cadence === 'weekly' ? 7 : 1
@@ -974,7 +1035,7 @@ export class ProgressBar extends MarkdownRenderChild {
         fmtTrend(
           trendDelta(
             mergedHistory,
-            today,
+            this.options.cadence === 'weekly' ? weekKeyOf(today) : today,
             30,
             this.effectiveTotal,
             this.options.cadence === 'weekly' ? 7 : 1
@@ -982,7 +1043,9 @@ export class ProgressBar extends MarkdownRenderChild {
         )
       )
       .split('{perfect}')
-      .join(perfect);
+      .join(perfect)
+      .split('{period}')
+      .join(periodLabelOn(today, parseLifePeriods(this.options.periodsRaw)));
     this.legendEl.innerText = rendered;
     // Accessible name = rendered text, kept in sync on every change.
     this.trackEl?.setAttribute('aria-label', rendered);
@@ -1277,6 +1340,9 @@ export class ProgressBar extends MarkdownRenderChild {
         invert: this.options.invert,
         sourceMode: this.options.sourceMode,
         name: this.options.name,
+        initial: this.options.initialProgress,
+        lifeFrom: this.options.lifeFrom,
+        lifeTo: this.options.lifeTo,
       })
       .then(() => {
         this.host.onProgressRecorded?.();

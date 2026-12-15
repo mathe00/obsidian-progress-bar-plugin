@@ -227,8 +227,8 @@ export default class ProgressBarsPlugin
                 : params['value'] !== undefined
                   ? `${name} = ${String(params['value'])}`
                   : `${name} +${String(params['amount'] ?? '0')}`;
-            await this.logSentence(sentence);
-            return `Logged via CLI: ${sentence} (see Obsidian notice)`;
+            const message = await this.tryLogSentence(sentence);
+            return message.startsWith('Logged') ? message : `ERROR: ${message}`;
           }
         );
       } catch (error) {
@@ -350,11 +350,19 @@ export default class ProgressBarsPlugin
    * same bounded path as clicks. Ambiguous or unknown names are
    * refused with a Notice — nothing is guessed or deleted.
    */
+  /** Modal wrapper: show the tryLogSentence result as a Notice. */
   private async logSentence(text: string): Promise<void> {
+    new Notice(await this.tryLogSentence(text));
+  }
+
+  /**
+   * Resolve + record one sentence log; returns the human message
+   * (also the CLI contract — success text only on actual write).
+   */
+  private async tryLogSentence(text: string): Promise<string> {
     const parsed = parseSentenceLog(text);
     if (parsed === null) {
-      new Notice('Could not parse — try "Water +250" or "Water done"');
-      return;
+      return 'Could not parse — try "Water +250" or "Water done"';
     }
     const wanted = sanitizeBarName(parsed.name).toLowerCase();
     const data = await this.memory.load();
@@ -369,45 +377,41 @@ export default class ProgressBarsPlugin
       const barName = data[key]?.name ?? legacyBarName(key);
       return sanitizeBarName(barName).toLowerCase() === wanted;
     });
-    // Resolve the bar's static options: from its memory snapshot when
-    // present, else by scanning vault notes for a matching block —
-    // a never-clicked manual bar must still be loggable (G5).
-    let key: string;
-    let entry = matches.length === 1 ? data[matches[0] as string] : undefined;
-    let vaultTotal: number | undefined;
-    let vaultInitial = 0;
-    if (matches.length > 1) {
-      new Notice(
-        `Ambiguous name "${parsed.name}" matches ${matches.length} bars — open one and log there`
-      );
-      return;
+    // Resolve candidates from BOTH memory and vault blocks, merged by
+    // exact key (dialectic R4 G6): a block edited after its snapshot
+    // was taken wins for static options (total/cadence/invert/...),
+    // while the in-queue compute below still reads the live value.
+    // A name in memory AND as an unclicked block elsewhere = two bars.
+    interface VaultHit {
+      path: string;
+      barName: string;
+      total: number;
+      cadence: 'daily' | 'weekly';
+      invert: boolean;
+      sourceMode: string;
+      graceDays: number;
+      initial: number;
     }
-    if (matches.length === 1) {
-      key = matches[0] as string;
-    } else {
-      const found: {
-        path: string;
-        barName: string;
-        total: number;
-        cadence: 'daily' | 'weekly';
-        invert: boolean;
-        sourceMode: string;
-        graceDays: number;
-        initial: number;
-      }[] = [];
-      for (const file of this.app.vault.getMarkdownFiles()) {
-        let content = '';
-        try {
-          content = await this.app.vault.adapter.read(file.path);
-        } catch {
-          continue;
-        }
-        for (const fence of content.matchAll(
-          /```progress-bar\n([\s\S]*?)```/g
-        )) {
-          const resolved = resolveBarOptions(fence[1] ?? '', this.settings);
-          if (resolved.name.toLowerCase() === wanted) {
-            found.push({
+    const vaultHits: VaultHit[] = [];
+    for (const file of this.app.vault.getMarkdownFiles()) {
+      let content = '';
+      try {
+        content = await this.app.vault.adapter.read(file.path);
+      } catch {
+        continue;
+      }
+      // Singular + plural group fences, CRLF and trailing-space tolerant.
+      for (const fence of content.matchAll(
+        /```(progress-bars?)[^\S\r\n]*\r?\n([\s\S]*?)```/g
+      )) {
+        const body = fence[2] ?? '';
+        const resolvedList =
+          fence[1] === 'progress-bars'
+            ? parseBarGroup(body, this.settings).bars
+            : [resolveBarOptions(body, this.settings)];
+        for (const resolved of resolvedList) {
+          if (sanitizeBarName(resolved.name).toLowerCase() === wanted) {
+            vaultHits.push({
               path: file.path,
               barName: resolved.name,
               total: resolved.total,
@@ -419,33 +423,26 @@ export default class ProgressBarsPlugin
             });
           }
         }
-        if (found.length > 1) break;
       }
-      if (found.length !== 1) {
-        new Notice(
-          found.length === 0
-            ? `No bar named "${parsed.name}" in this vault`
-            : `Ambiguous name "${parsed.name}" matches ${found.length} bars — open one and log there`
-        );
-        return;
-      }
-      const hit = found[0] as (typeof found)[0];
-      // Exact-case key: the rendered bar reads `${path}-${options.name}`
-      // with case preserved — a lowercased key would be a phantom entry
-      // the bar never reads (dialectic R3 A1).
-      key = `${hit.path}-${hit.barName}`;
-      vaultTotal = hit.total;
-      vaultInitial = hit.initial;
-      entry = {
-        date: '',
-        progress: hit.initial,
-        graceDays: hit.graceDays,
-        total: hit.total,
-        cadence: hit.cadence,
-        invert: hit.invert,
-        sourceMode: hit.sourceMode as 'manual',
-        name: hit.barName,
-      };
+    }
+    const candidateKeys = new Set<string>([
+      ...matches,
+      ...vaultHits.map((h) => `${h.path}-${h.barName}`),
+    ]);
+    if (candidateKeys.size !== 1) {
+      return candidateKeys.size === 0
+        ? `No bar named "${parsed.name}" in this vault`
+        : `Ambiguous name "${parsed.name}" matches ${candidateKeys.size} bars — open one and log there`;
+    }
+    const key = [...candidateKeys][0] as string;
+    const hit = vaultHits.find((h) => `${h.path}-${h.barName}` === key);
+    const entry =
+      matches.length === 1 && matches[0] === key ? data[key] : undefined;
+    const vaultTotal = hit?.total;
+    const vaultInitial = hit?.initial ?? 0;
+    const effectiveSourceMode = hit?.sourceMode ?? entry?.sourceMode;
+    if (effectiveSourceMode !== undefined && effectiveSourceMode !== 'manual') {
+      return `"${parsed.name}" is a derived (read-only) bar — log against its source instead`;
     }
     const today = todayISO();
     const dateKey = entry?.cadence === 'weekly' ? weekKeyOf(today) : today;
@@ -471,8 +468,10 @@ export default class ProgressBarsPlugin
               : fresh?.date === dateKey
                 ? fresh.progress
                 : vaultInitial;
-          const total = fresh?.total ?? vaultTotal ?? this.settings.total;
-          const invert = fresh?.invert ?? entry?.invert ?? false;
+          // Fresh block options (vault scan) win over the memory
+          // snapshot for static fields (G6: edited total/invert).
+          const total = vaultTotal ?? fresh?.total ?? this.settings.total;
+          const invert = hit?.invert ?? fresh?.invert ?? entry?.invert ?? false;
           return parsed.kind === 'add'
             ? current + (invert ? -parsed.amount : parsed.amount)
             : parsed.kind === 'set'
@@ -482,28 +481,26 @@ export default class ProgressBarsPlugin
                 : total;
         },
         {
-          graceDays: entry?.graceDays ?? this.settings.graceDays,
-          total: entry?.total ?? vaultTotal ?? this.settings.total,
-          cadence: entry?.cadence ?? 'daily',
-          invert: entry?.invert ?? false,
+          graceDays:
+            hit?.graceDays ?? entry?.graceDays ?? this.settings.graceDays,
+          total: vaultTotal ?? entry?.total ?? this.settings.total,
+          cadence: hit?.cadence ?? entry?.cadence ?? 'daily',
+          invert: hit?.invert ?? entry?.invert ?? false,
           sourceMode: 'manual',
-          name: entry?.name ?? legacyBarName(key),
+          name: hit?.barName ?? entry?.name ?? legacyBarName(key),
+          initial: hit?.initial ?? entry?.initial ?? vaultInitial,
         }
       );
       if (result.status === 'refused') {
-        new Notice(
-          `"${parsed.name}" is a derived (read-only) bar — log against its source instead`
-        );
-        return;
+        return `"${parsed.name}" is a derived (read-only) bar — log against its source instead`;
       }
       recordedValue = result.value;
     } catch (error) {
       console.error('[progress-bar-plugin] Sentence log failed:', error);
-      new Notice('Could not save — progress was not logged (see console)');
-      return;
+      return 'Could not save — progress was not logged (see console)';
     }
-    new Notice(`Logged ${recordedValue} for ${parsed.name}`);
     void this.updateStatusBar();
+    return `Logged ${recordedValue} for ${parsed.name}`;
   }
 
   /**
@@ -606,8 +603,20 @@ export default class ProgressBarsPlugin
         let bestStreak = 0;
         let run = 0;
         let previousTime = Number.NaN;
+        const vacationRanges = parseVacationRanges(
+          this.settings.vacationRanges
+        );
         for (const day of Object.keys(history).sort()) {
           const value = history[day] ?? 0;
+          // Paused/vacation days neither break nor extend the run —
+          // matching the streak column's neutrality (dialectic G5).
+          const neutral =
+            value === -1 ||
+            vacationRanges.some((r) => day >= r.start && day <= r.end);
+          if (neutral) {
+            previousTime = Date.parse(`${day}T00:00:00`);
+            continue;
+          }
           // Inverted goals: a day counts when budget was consumed
           // (value < total) and "best" means most consumed (G4).
           const active = entry.invert

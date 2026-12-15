@@ -144,6 +144,10 @@ describe('ProgressBar', () => {
       invert: false,
       sourceMode: 'manual',
       name: 'Water',
+      initial: 0,
+      definitions: {
+        [todayISO()]: { total: 3000, cadence: 'daily', invert: false },
+      },
     });
   });
 

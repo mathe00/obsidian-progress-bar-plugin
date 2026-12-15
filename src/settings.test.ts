@@ -140,6 +140,11 @@ describe('ProgressBarSettingTab', () => {
     blur(input);
     expect(input.value).toBe('2026-12-24:2027-01-02');
     expect(input.getAttribute('aria-invalid')).toBe('true');
+    // Clearing the field is a valid state (no vacations), not an error.
+    type(input, '');
+    expect(plugin.settings.vacationRanges).toBe('');
+    blur(input);
+    expect(input.value).toBe('');
   });
 
   it('applies dropdown and toggle changes', () => {

@@ -77,7 +77,23 @@ function dateKeyFor(entry) {
   return entry?.cadence === 'weekly' ? weekKeyOf(today) : today;
 }
 
-function streakOf(entry, grace = 0) {
+function readVacationRanges() {
+  try {
+    const raw = readFileSync(join(pluginDir, 'data.json'), 'utf8');
+    const parsed = JSON.parse(raw);
+    const text = typeof parsed?.vacationRanges === 'string' ? parsed.vacationRanges : '';
+    const ranges = [];
+    for (const part of text.split(',')) {
+      const m = /^\s*(\d{4}-\d{2}-\d{2})\s*:\s*(\d{4}-\d{2}-\d{2})\s*$/.exec(part);
+      if (m && m[1] <= m[2]) ranges.push({ start: m[1], end: m[2] });
+    }
+    return ranges;
+  } catch {
+    return [];
+  }
+}
+
+function streakOf(entry, grace = 0, vacations = []) {
   const history = entry?.history ?? {};
   const invert = entry?.invert ?? false;
   const total = entry?.total;
@@ -94,8 +110,12 @@ function streakOf(entry, grace = 0) {
     const active =
       value !== undefined &&
       (invert ? (total !== undefined ? value < total : value === 0) : value > 0);
-    if (value === -1) {
-      // paused: neither counts nor consumes grace
+    const weekEnd = todayISO(new Date(d.getTime() + (step - 1) * 86400000));
+    const onVacation =
+      vacations.some((r) => key >= r.start && key <= r.end) ||
+      (step > 1 && vacations.some((r) => key <= r.end && weekEnd >= r.start));
+    if (value === -1 || onVacation) {
+      // paused/vacation: neither counts nor consumes grace
     } else if (active) {
       streak += 1;
     } else if (i === 0) {
@@ -162,7 +182,7 @@ function callTool(name, args) {
         const hist = e?.history ?? {};
         const dk = dateKeyFor(e);
         const todayVal = hist[dk] ?? (e?.date === dk ? e.progress : '·');
-        return `${key}: today=${todayVal} streak=${streakOf(e, entries.graceDays)}`;
+        return `${key}: today=${todayVal} streak=${streakOf(e, entries.graceDays, readVacationRanges())}`;
       });
     return textResult(lines.length ? lines.join('\n') : 'no bars recorded');
   }
@@ -172,15 +192,18 @@ function callTool(name, args) {
       .map((key) => {
         const e = data[key];
         const hist = e?.history ?? {};
+        const stepDays = e?.cadence === 'weekly' ? 7 : 1;
+        const anchor = new Date();
+        if (stepDays === 7) anchor.setDate(anchor.getDate() - ((anchor.getDay() + 6) % 7));
         const last7 = [];
         for (let i = 6; i >= 0; i--) {
-          const d = new Date();
-          d.setDate(d.getDate() - i);
+          const d = new Date(anchor);
+          d.setDate(d.getDate() - i * stepDays);
           last7.push(hist[todayISO(d)] ?? '·');
         }
         const dk = dateKeyFor(e);
         const todayVal = hist[dk] ?? (e?.date === dk ? e.progress : '·');
-        return `| ${key} | ${todayVal} | ${streakOf(e, e?.graceDays ?? 0)} | ${last7.join(', ')} |`;
+        return `| ${key} | ${todayVal} | ${streakOf(e, e?.graceDays ?? 0, readVacationRanges())} | ${last7.join(', ')} |`;
       });
     return textResult(
       ['| Bar | Today | Streak (days) | Last 7 days |', '|---|---|---|---|', ...rows].join('\n')

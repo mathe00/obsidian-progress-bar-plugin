@@ -221,6 +221,11 @@ export interface ResolvedBarOptions {
   valueMapRaw: string;
   /** Minimum-set member: {perfect} counts only minimum bars when any exist. */
   minimum: boolean;
+  /** Life range: days outside [lifeFrom, lifeTo] neither render nor count. */
+  lifeFrom: string;
+  lifeTo: string;
+  /** Handover periods "YYYY-MM-DD:Label,..." for boundary markers + {period}. */
+  periodsRaw: string;
   /**
    * Human-readable problems found in the code block (unknown options,
    * invalid numeric values…), rendered inline under the bar instead of
@@ -253,6 +258,19 @@ export interface MemoryEntry {
   sourceMode?: BarSourceMode;
   /** Bar name snapshot (exact sentence/MCP name resolution). */
   name?: string;
+  /** initialProgress snapshot (writers' current-value fallback). */
+  initial?: number;
+  /** Life-range snapshots (export streak exclusion). */
+  lifeFrom?: string;
+  lifeTo?: string;
+  /**
+   * Prospective definition snapshots per recorded date: evaluations
+   * (streak invert/total) use the definition in force that day.
+   */
+  definitions?: Record<
+    string,
+    { total?: number; cadence?: BarCadence; invert?: boolean }
+  >;
 }
 
 /** Shape of `progressBarMemory.json`: keyed by `<notePath>-<barName>`. */

@@ -131,7 +131,14 @@ export function parseBarSource(source: string): Record<string, string> {
         quote = null;
       }
     } else if (ch === '"' || ch === "'") {
-      quote = ch;
+      // A quote only opens a quoted value at value-start (fragment
+      // start or right after the key colon): apostrophes inside free
+      // text ("don't forget") are literal, never quote state — an
+      // unmatched apostrophe must not swallow following options.
+      const soFar = current.trim();
+      if (soFar === '' || soFar.endsWith(':')) {
+        quote = ch;
+      }
       current += ch;
     } else if (ch === ',' || ch === '\n') {
       fragments.push(current);
@@ -275,6 +282,9 @@ const KNOWN_OPTION_KEYS: ReadonlySet<string> = new Set([
   'doneChars',
   'valueMap',
   'minimum',
+  'from',
+  'to',
+  'periods',
 ]);
 
 export function resolveBarOptions(
@@ -509,6 +519,9 @@ export function resolveBarOptions(
     doneChars: raw['doneChars'] ?? 'xX',
     valueMapRaw: raw['valueMap'] ?? '',
     minimum,
+    lifeFrom: dateOr('from'),
+    lifeTo: dateOr('to'),
+    periodsRaw: raw['periods'] ?? '',
     warnings,
   };
 }
@@ -674,6 +687,48 @@ export function isVacationDay(
   return ranges.some((r) => dateISO >= r.start && dateISO <= r.end);
 }
 
+/** One labelled life period from a `periods:` handover list. */
+export interface LifePeriod {
+  date: string;
+  label: string;
+}
+
+/** Parse "YYYY-MM-DD:Label,YYYY-MM-DD:Label" handovers (sorted). */
+export function parseLifePeriods(raw: string): LifePeriod[] {
+  const periods: LifePeriod[] = [];
+  for (const part of raw.split(',')) {
+    const match = /^\s*(\d{4}-\d{2}-\d{2})\s*:\s*(.+?)\s*$/.exec(part);
+    if (match?.[1] !== undefined && match[2] !== undefined) {
+      periods.push({ date: match[1], label: match[2] });
+    }
+  }
+  periods.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  return periods;
+}
+
+/** Label of the period in force on `dateISO` ('' before the first). */
+export function periodLabelOn(
+  dateISO: string,
+  periods: readonly LifePeriod[]
+): string {
+  let label = '';
+  for (const period of periods) {
+    if (dateISO >= period.date) {
+      label = period.label;
+    }
+  }
+  return label;
+}
+
+/** True when `dateISO` falls outside the bar's [from, to] life range. */
+export function isOutsideLife(
+  dateISO: string,
+  from: string,
+  to: string
+): boolean {
+  return (from !== '' && dateISO < from) || (to !== '' && dateISO > to);
+}
+
 export function streakWithGrace(
   history: Record<string, number>,
   todayISOValue: string,
@@ -684,7 +739,11 @@ export function streakWithGrace(
   invert = false,
   total?: number,
   /** Global vacation windows: those days are neutral (skip, no grace spent). */
-  vacations: readonly VacationRange[] = []
+  vacations: readonly VacationRange[] = [],
+  /** Life range: days before `from` stop the walk; days after `to` skip. */
+  life?: { from: string; to: string },
+  /** Prospective per-day definitions (definition in force that day). */
+  definitions?: Record<string, { total?: number; invert?: boolean }>
 ): number {
   const [y, m, d] = todayISOValue.split('-').map(Number);
   if (y === undefined || m === undefined || d === undefined) {
@@ -697,14 +756,29 @@ export function streakWithGrace(
   for (let i = 0; i < limit; i++) {
     const key = todayISO(cursor);
     const value = history[key];
+    if (life !== undefined && isOutsideLife(key, life.from, life.to)) {
+      if (life.from !== '' && key < life.from) {
+        break; // before the bar's life began: streak cannot extend
+      }
+      cursor = addDays(cursor, -stepDays);
+      continue;
+    }
+    const dayDef = definitions?.[key];
+    const dayInvert = dayDef?.invert ?? invert;
+    const dayTotal = dayDef?.total ?? total;
     const active =
       value !== undefined &&
-      (invert
-        ? total !== undefined
-          ? value < total
+      (dayInvert
+        ? dayTotal !== undefined
+          ? value < dayTotal
           : value === 0
         : value > 0);
-    if (value === -1 || isVacationDay(key, vacations)) {
+    const weekEnd = todayISO(addDays(cursor, stepDays - 1));
+    const onVacation =
+      isVacationDay(key, vacations) ||
+      (stepDays > 1 &&
+        vacations.some((r) => key <= r.end && weekEnd >= r.start));
+    if (value === -1 || onVacation) {
       // Paused/vacation day: neither counts nor consumes grace.
     } else if (active) {
       streak += 1;

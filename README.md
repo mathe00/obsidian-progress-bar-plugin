@@ -201,6 +201,9 @@ Every key is optional except when noted; missing values fall back to Settings de
 | `writeTo` | *(none)* | Frontmatter key in the target note updated on every manual change |
 | `doneChars` | `xX` | Checkbox characters counting as done for `source: tasks` |
 | `valueMap` | *(none)* | Value mapping for property bars, e.g. `valueMap: low=1,ok=2,great=3` |
+| `minimum` | `false` | Minimum-set member: `{perfect}` counts only minimum bars when any exist |
+| `from` / `to` | *(unbounded)* | Life range (`YYYY-MM-DD`): days outside neither render nor count |
+| `periods` | *(none)* | Handover markers `2026-01-01:Book A,2026-06-01:Book B` + `{period}` term |
 
 ### Gestures and accessibility
 
@@ -309,7 +312,7 @@ Tools: `list_bars`, `log_progress` (add/set/done for today), `export_history`. T
 
 ### Export
 
-**Export progress history (Markdown)** (command palette) writes `Progress History Export.md` **and** `Progress History Export.html` (self-contained, print-ready — use your browser's Print → Save as PDF for a PDF copy) at your vault root: every bar with today's value, its streak, the last seven days, a perfect-day verdict, and a year summary (active days, best day, best streak per bar). It also refreshes `progress-widget.json` at the vault root (today's values + streaks + generation date) for home-screen widgets and scripts to consume. Read-only — like every command in this plugin, nothing deletes bars or history; writes are limited to inserting bars and recording values.
+**Export progress history (Markdown)** (command palette) writes `Progress History Export.md`, `Progress History Export.html` (self-contained, print-ready), and `Progress History Export.pdf` (generated directly, no external tools) at your vault root: every bar with today's value, its streak, the last seven days, a perfect-day verdict, and a year summary (active days, best day, best streak per bar). It also refreshes `progress-widget.json` at the vault root (today's values + streaks + generation date) for home-screen widgets and scripts to consume. Re-running export overwrites these files. Read-only — like every command in this plugin, nothing deletes bars or history; writes are limited to inserting bars and recording values.
 
 ### Recipes: Bases and Dataview
 

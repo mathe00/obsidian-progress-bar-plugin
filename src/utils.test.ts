@@ -146,6 +146,19 @@ describe('parseBarSource', () => {
     });
   });
 
+  it('keeps apostrophes in unquoted legends without swallowing options', () => {
+    const parsed = parseBarSource(
+      "name: Water\nlegend: don't forget\ntotal: 3000\nincrement: 250"
+    );
+    expect(parsed['legend']).toBe("don't forget");
+    expect(parsed['total']).toBe('3000');
+    expect(parsed['increment']).toBe('250');
+    // Quoted commas still survive (dialectic R3 parser fix).
+    expect(parseBarSource('legend: "Water, daily"')['legend']).toBe(
+      'Water, daily'
+    );
+  });
+
   it('preserves colons inside values (legacy truncated them)', () => {
     expect(parseBarSource('legend: Time 12:30 left')).toEqual({
       legend: 'Time 12:30 left',
