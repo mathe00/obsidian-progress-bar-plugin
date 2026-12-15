@@ -20,8 +20,9 @@
 .progress-bar-warning {
   color: var(--text-warning, #b7791f);
   border: 1px solid var(--background-modifier-border, #ccc);
-  border-radius: 6px;
-  padding: 6px 10px;
+  border-radius: var(--code-radius, 6px);
+  /* Obsidian 1.16 code-block padding tokens, themed fallbacks. */
+  padding: var(--code-padding-y, 6px) var(--code-padding-x, 10px);
   margin-top: 4px;
   text-align: left;
 }

@@ -18,6 +18,7 @@ interface FakePlugin {
 function renderTab(): {
   plugin: FakePlugin;
   containerEl: HTMLElement;
+  tab: ProgressBarSettingTab;
   item: (name: string) => HTMLElement;
   inputOf: (item: HTMLElement) => HTMLInputElement;
 } {
@@ -48,7 +49,7 @@ function renderTab(): {
     }
     return input;
   };
-  return { plugin, containerEl, item, inputOf };
+  return { plugin, containerEl, tab, item, inputOf };
 }
 
 function type(input: HTMLInputElement, value: string): void {
@@ -145,6 +146,31 @@ describe('ProgressBarSettingTab', () => {
     expect(plugin.settings.vacationRanges).toBe('');
     blur(input);
     expect(input.value).toBe('');
+    // Reversed ranges are rejected and restored, never persisted.
+    type(input, '2026-12-24:2027-01-02');
+    expect(plugin.settings.vacationRanges).toBe('2026-12-24:2027-01-02');
+    type(input, '2027-01-02:2026-12-24');
+    expect(plugin.settings.vacationRanges).toBe('2026-12-24:2027-01-02');
+    blur(input);
+    expect(input.value).toBe('2026-12-24:2027-01-02');
+  });
+
+  it('exposes declarative definitions mirroring the classic tab (searchable)', () => {
+    const { tab } = renderTab();
+    const definitions = tab.getSettingDefinitions();
+    expect(definitions).toHaveLength(15);
+    const names = definitions.map((d) => (d as { name?: string }).name);
+    expect(names).toContain('Vacation Periods');
+    expect(names).toContain('Lens Folder');
+    const colorDef = definitions.find(
+      (d) => (d as { name?: string }).name === 'Default Bar Color'
+    );
+    const control =
+      colorDef && 'control' in colorDef ? colorDef.control : undefined;
+    const validate = (control as { validate?: (v: string) => string | void })
+      ?.validate;
+    expect(validate?.('#00ff00')).toBeUndefined();
+    expect(validate?.('notacolor')).toBeTypeOf('string');
   });
 
   it('applies dropdown and toggle changes', () => {

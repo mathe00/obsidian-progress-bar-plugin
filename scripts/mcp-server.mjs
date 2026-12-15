@@ -93,6 +93,25 @@ function readVacationRanges() {
   }
 }
 
+/**
+ * Global graceDays from plugin settings (data.json), mirroring the
+ * plugin's `entry.graceDays ?? settings.graceDays` fallback: a legacy
+ * entry without its own snapshot must streak exactly like the in-app
+ * legend, not with a hard zero (dialectic R6 probe P2: 1 vs 3).
+ */
+function readGlobalGraceDays() {
+  try {
+    const raw = readFileSync(join(pluginDir, 'data.json'), 'utf8');
+    const parsed = JSON.parse(raw);
+    const grace = parsed?.graceDays;
+    return typeof grace === 'number' && Number.isFinite(grace) && grace >= 0
+      ? grace
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
 function streakOf(entry, grace = 0, vacations = []) {
   const history = entry?.history ?? {};
   const invert = entry?.invert ?? false;
@@ -188,11 +207,12 @@ function callTool(name, args) {
   const data = strict.data;
   const today = todayISO();
   if (name === 'list_bars') {
+    const globalGrace = readGlobalGraceDays();
     const lines = Object.keys(data)
       .sort()
       .map((key) => {
         const e = data[key];
-        const entries = { graceDays: e?.graceDays ?? 0 };
+        const entries = { graceDays: e?.graceDays ?? globalGrace };
         const hist = e?.history ?? {};
         const dk = dateKeyFor(e);
         const todayVal = hist[dk] ?? (e?.date === dk ? e.progress : '·');
@@ -201,6 +221,7 @@ function callTool(name, args) {
     return textResult(lines.length ? lines.join('\n') : 'no bars recorded');
   }
   if (name === 'export_history') {
+    const globalGrace = readGlobalGraceDays();
     const rows = Object.keys(data)
       .sort()
       .map((key) => {
@@ -217,7 +238,7 @@ function callTool(name, args) {
         }
         const dk = dateKeyFor(e);
         const todayVal = hist[dk] ?? (e?.date === dk ? e.progress : '·');
-        return `| ${key} | ${todayVal} | ${streakOf(e, e?.graceDays ?? 0, readVacationRanges())} | ${last7.join(', ')} |`;
+        return `| ${key} | ${todayVal} | ${streakOf(e, e?.graceDays ?? globalGrace, readVacationRanges())} | ${last7.join(', ')} |`;
       });
     return textResult(
       ['| Bar | Today | Streak (days) | Last 7 days |', '|---|---|---|---|', ...rows].join('\n')

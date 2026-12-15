@@ -122,10 +122,13 @@ export default class ProgressBarsPlugin
         sanitizeBarName(
           ctx.sourcePath.split('/').pop()?.replace(/\.md$/, '') ?? ''
         ) || 'Note';
+      // Derived property bar: follows frontmatter edits live via
+      // metadata refresh instead of freezing a same-day snapshot (R6 D5).
       const source = [
         `name: ${baseName}`,
+        'source: property',
+        `property: ${this.settings.lensDoneProperty}`,
         `total: ${Math.round(total)}`,
-        `initialProgress: ${Math.round(done)}`,
         'legend: {current_progress}/{total}',
       ].join('\n');
       const wrap = el.ownerDocument.createElement('div');
@@ -762,8 +765,13 @@ export default class ProgressBarsPlugin
       const withTotals = Object.values(data).filter(
         (e) => e.total !== undefined
       );
-      const minimumEntries = withTotals.filter((e) => e.minimum);
-      const relevant = minimumEntries.length > 0 ? minimumEntries : withTotals;
+      // Ended life ranges are excluded: a finished bar must not gate
+      // today's perfect verdict forever (dialectic R6 D5 analogue).
+      const liveEntries = withTotals.filter(
+        (e) => !(e.lifeTo !== undefined && e.lifeTo < today)
+      );
+      const minimumEntries = liveEntries.filter((e) => e.minimum);
+      const relevant = minimumEntries.length > 0 ? minimumEntries : liveEntries;
       const perfectToday =
         relevant.length > 0 &&
         relevant.every((entry) => {

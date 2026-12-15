@@ -31,11 +31,13 @@ import {
   parseLifePeriods,
   parseVacationRanges,
   periodLabelOn,
+  parseTableProgress,
   parseValueMap,
   percentOf,
   projectedEtaDate,
   recordHistoryValue,
   resolveBarOptions,
+  statusForPercent,
   streakWithGrace,
   timeFraction,
   todayISO,
@@ -60,12 +62,14 @@ export interface ProgressBarHost {
   readNoteContent?(notePath: string): Promise<string>;
   /** Frontmatter value for `source: property` bars. */
   getPropertyValue?(notePath: string, key: string): Promise<unknown>;
-  /** Write a numeric frontmatter value (`writeTo` write-back). */
+  /** Write a frontmatter value (`writeTo` / status write-back). */
   writePropertyValue?(
     notePath: string,
     key: string,
-    value: number
+    value: number | string
   ): Promise<void>;
+  /** Sum a numeric property across notes carrying a tag (rollup). */
+  sumPropertyAcrossTag?(tag: string, property: string): Promise<number>;
   /** Notified after each successful persist (status-bar refresh). */
   onProgressRecorded?(): void;
 }
@@ -293,6 +297,8 @@ export class ProgressBar extends MarkdownRenderChild {
    * despite the void-returning base class signature.
    */
   private ready: Promise<void> | null = null;
+  /** Set on unload: an in-flight initialize must not render/register after it. */
+  private cancelled = false;
 
   // The base signature returns void; keep it sync and drive the async part
   // separately to satisfy no-misused-promises while never leaking unhandled
@@ -317,6 +323,9 @@ export class ProgressBar extends MarkdownRenderChild {
       await this.loadInitialProgress(),
       this.options.total
     );
+    if (this.cancelled) {
+      return; // unloaded while loading: never render or register (R6 D2)
+    }
     this.updateRegistry();
     ProgressBar.instances.add(this);
     this.render();
@@ -388,6 +397,7 @@ export class ProgressBar extends MarkdownRenderChild {
   }
 
   override onunload(): void {
+    this.cancelled = true;
     const peers = ProgressBar.registry.get(this.notePath);
     peers?.delete(this.instanceId);
     if (peers !== undefined && peers.size === 0) {
@@ -532,6 +542,31 @@ export class ProgressBar extends MarkdownRenderChild {
           this.pushRuntimeWarning(
             `property "${options.propertyName}" is missing or not numeric`
           );
+        }
+        break;
+      }
+      case 'rollup': {
+        if (options.tagFilter === '') {
+          this.pushRuntimeWarning('rollup needs a tagFilter');
+        }
+        derived =
+          (await this.host.sumPropertyAcrossTag?.(
+            options.tagFilter,
+            options.propertyName
+          )) ?? 0;
+        break;
+      }
+      case 'table': {
+        const content =
+          (await this.host.readNoteContent?.(this.sourceNotePath)) ?? '';
+        const parsed = parseTableProgress(content, options.tableRowKey);
+        if (parsed === undefined) {
+          this.pushRuntimeWarning(
+            `no table row "${options.tableRowKey}" in ${this.sourceNotePath}`
+          );
+        } else {
+          this.effectiveTotal = parsed.total > 0 ? parsed.total : options.total;
+          derived = parsed.done;
         }
         break;
       }
@@ -1498,6 +1533,32 @@ export class ProgressBar extends MarkdownRenderChild {
                 error
               );
             });
+        }
+        // Status transitions (Reading-Goal pattern): threshold label
+        // written to the status property on every manual change.
+        if (
+          this.options.statusTo !== '' &&
+          this.options.statusRulesRaw !== '' &&
+          this.host.writePropertyValue
+        ) {
+          const label = statusForPercent(
+            this.displayPercent(),
+            this.options.statusRulesRaw
+          );
+          if (label !== '') {
+            void this.host
+              .writePropertyValue(
+                this.sourceNotePath,
+                this.options.statusTo,
+                label
+              )
+              .catch((error: unknown) => {
+                console.error(
+                  '[progress-bar-plugin] Failed to write status:',
+                  error
+                );
+              });
+          }
         }
       })
       .catch((error: unknown) => {

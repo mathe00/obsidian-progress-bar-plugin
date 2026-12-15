@@ -99,7 +99,9 @@ export function toMemoryEntry(value: unknown): MemoryEntry | undefined {
     sourceMode === 'manual' ||
     sourceMode === 'time' ||
     sourceMode === 'tasks' ||
-    sourceMode === 'property'
+    sourceMode === 'property' ||
+    sourceMode === 'rollup' ||
+    sourceMode === 'table'
   ) {
     entry.sourceMode = sourceMode;
   }
@@ -374,7 +376,8 @@ export class ProgressMemoryStore {
       total?: number;
       cadence?: 'daily' | 'weekly';
       invert?: boolean;
-      sourceMode?: 'manual' | 'time' | 'tasks' | 'property';
+      sourceMode?:
+        'manual' | 'time' | 'tasks' | 'property' | 'rollup' | 'table';
       name?: string;
       initial?: number;
       minimum?: boolean;
@@ -465,7 +468,8 @@ export class ProgressMemoryStore {
       total?: number;
       cadence?: 'daily' | 'weekly';
       invert?: boolean;
-      sourceMode?: 'manual' | 'time' | 'tasks' | 'property';
+      sourceMode?:
+        'manual' | 'time' | 'tasks' | 'property' | 'rollup' | 'table';
       name?: string;
       initial?: number;
       minimum?: boolean;

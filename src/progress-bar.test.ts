@@ -876,6 +876,32 @@ describe('ProgressBar', () => {
     expect(fillEl.style.width).toBe('20%');
   });
 
+  it('never renders or registers when unloaded during initial load', async () => {
+    const { host } = createHost();
+    let resolveLoad: (data: Record<string, unknown>) => void = () => undefined;
+    const loadPromise = new Promise<Record<string, unknown>>((resolve) => {
+      resolveLoad = resolve;
+    });
+    vi.spyOn(host.memory, 'load').mockImplementation(
+      () => loadPromise as ReturnType<ProgressMemoryStore['load']>
+    );
+    const containerEl = document.createElement('div');
+    document.body.appendChild(containerEl);
+    const bar = new ProgressBar(
+      host,
+      'name: Zombie\ntotal: 100\ninitialProgress: 10',
+      'notes/today.md',
+      containerEl
+    );
+    bar.onload();
+    bar.onunload();
+    resolveLoad({});
+    await bar.whenReady();
+    await flush();
+    expect(containerEl.querySelector('[style*="pointer"]')).toBeNull();
+    expect(containerEl.children).toHaveLength(0);
+  });
+
   it('uses dark color overrides when the system prefers dark', async () => {
     const original = window.matchMedia;
     window.matchMedia = (query: string) => ({

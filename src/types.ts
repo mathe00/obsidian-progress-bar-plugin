@@ -19,14 +19,17 @@ export function isAnimationMode(value: string): value is AnimationMode {
   return (ANIMATION_MODES as readonly string[]).includes(value);
 }
 
-/** Where a bar's value comes from (SOTA blueprint: four value semantics). */
-export type BarSourceMode = 'manual' | 'time' | 'tasks' | 'property';
+/** Where a bar's value comes from (derived semantics beyond manual). */
+export type BarSourceMode =
+  'manual' | 'time' | 'tasks' | 'property' | 'rollup' | 'table';
 
 export const BAR_SOURCE_MODES: readonly BarSourceMode[] = [
   'manual',
   'time',
   'tasks',
   'property',
+  'rollup',
+  'table',
 ];
 
 export function isBarSourceMode(value: string): value is BarSourceMode {
@@ -223,6 +226,14 @@ export interface ResolvedBarOptions {
   targetNote: string;
   /** Frontmatter key updated on manual changes (write-back). */
   writeProgressTo: string;
+  /** Frontmatter key for threshold status write-back (statusTo). */
+  statusTo: string;
+  /** Status thresholds "100:Finished,50:Reading,0:To read". */
+  statusRulesRaw: string;
+  /** Tag summed by `source: rollup` (with or without '#'). */
+  tagFilter: string;
+  /** Row label for `source: table` markdown-table lookup. */
+  tableRowKey: string;
   /** Checkbox characters counting as done for `source: tasks`. */
   doneChars: string;
   /** Raw `valueMap: ⭐=1,ok=2` mapping for property values. */

@@ -282,6 +282,10 @@ const KNOWN_OPTION_KEYS: ReadonlySet<string> = new Set([
   'doneChars',
   'valueMap',
   'minimum',
+  'statusTo',
+  'statusRules',
+  'tagFilter',
+  'tableRowKey',
   'id',
   'from',
   'to',
@@ -517,6 +521,10 @@ export function resolveBarOptions(
     invert,
     targetNote: raw['targetNote'] ?? '',
     writeProgressTo: raw['writeTo'] ?? '',
+    statusTo: raw['statusTo'] ?? '',
+    statusRulesRaw: raw['statusRules'] ?? '',
+    tagFilter: raw['tagFilter'] ?? '',
+    tableRowKey: raw['tableRowKey'] ?? '',
     doneChars: raw['doneChars'] ?? 'xX',
     valueMapRaw: raw['valueMap'] ?? '',
     minimum,
@@ -1152,4 +1160,78 @@ export function parseSentenceLog(text: string): SentenceLog | null {
     return { name: done[1].trim(), kind: 'done', amount: 0 };
   }
   return null;
+}
+
+/**
+ * Status label for a completion percent from threshold rules
+ * ("100:Finished,50:Reading,0:To read"): the highest threshold
+ * <= percent wins; '' when no rule matches.
+ */
+export function statusForPercent(percent: number, rulesRaw: string): string {
+  let bestThreshold = -1;
+  let bestLabel = '';
+  for (const part of rulesRaw.split(',')) {
+    const match = /^\s*(\d+(?:\.\d+)?)\s*:\s*(.+?)\s*$/.exec(part);
+    if (match?.[1] === undefined || match[2] === undefined) {
+      continue;
+    }
+    const threshold = Number.parseFloat(match[1]);
+    if (percent >= threshold && threshold > bestThreshold) {
+      bestThreshold = threshold;
+      bestLabel = match[2];
+    }
+  }
+  return bestLabel;
+}
+
+/**
+ * Read one row of a markdown table by first-cell label: returns the
+ * numeric done/total cells from the `done`/`total` header columns
+ * (undefined totals when the row or columns are absent).
+ */
+export function parseTableProgress(
+  content: string,
+  rowKey: string,
+  doneHeader = 'done',
+  totalHeader = 'total'
+): { done: number; total: number } | undefined {
+  const wanted = rowKey.trim().toLowerCase();
+  if (wanted === '') {
+    return undefined;
+  }
+  const rowCells = (line: string): string[] =>
+    line
+      .trim()
+      .replace(/^\||\|$/g, '')
+      .split('|')
+      .map((c) => c.trim());
+  let doneIdx = -1;
+  let totalIdx = -1;
+  for (const line of content.split('\n')) {
+    if (!line.trim().startsWith('|')) {
+      doneIdx = -1;
+      totalIdx = -1;
+      continue;
+    }
+    const cells = rowCells(line);
+    if (doneIdx === -1 && totalIdx === -1) {
+      // Header candidate: locate done/total columns by name.
+      const lowered = cells.map((c) => c.toLowerCase());
+      doneIdx = lowered.indexOf(doneHeader.toLowerCase());
+      totalIdx = lowered.indexOf(totalHeader.toLowerCase());
+      continue;
+    }
+    if (doneIdx < 0 || totalIdx < 0) {
+      continue;
+    }
+    if ((cells[0] ?? '').toLowerCase() === wanted) {
+      const done = Number.parseFloat(cells[doneIdx] ?? '');
+      const total = Number.parseFloat(cells[totalIdx] ?? '');
+      return {
+        done: Number.isFinite(done) ? done : 0,
+        total: Number.isFinite(total) ? total : 0,
+      };
+    }
+  }
+  return undefined;
 }
