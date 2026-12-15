@@ -161,6 +161,23 @@ export default class ProgressBarsPlugin
       },
     });
 
+    // URI deep-link surface (SOTA wave 5): obsidian://progress-bar?bar=Water&amount=250
+    // from Shortcuts/Tasker/webhooks — routed through the same bounded
+    // sentence path as in-app logging (exact resolution, clamp, queue).
+    this.registerObsidianProtocolHandler('progress-bar', (params) => {
+      const name = String(params['bar'] ?? params['name'] ?? '');
+      if (name === '') {
+        return;
+      }
+      const sentence =
+        params['done'] !== undefined
+          ? `${name} done`
+          : params['value'] !== undefined
+            ? `${name} = ${String(params['value'])}`
+            : `${name} +${String(params['amount'] ?? '0')}`;
+      void this.tryLogSentence(sentence);
+    });
+
     // Optional platform surfaces, feature-detected for older Obsidian:
     // a custom Bases view (returns false when Bases is disabled) and
     // CLI handlers (1.12.2+) routed through the same bounded paths.
@@ -294,7 +311,30 @@ export default class ProgressBarsPlugin
     key: string,
     value: number
   ): Promise<void> {
-    const file = this.app.vault.getAbstractFileByPath(notePath);
+    let file = this.app.vault.getAbstractFileByPath(notePath);
+    if (!(file instanceof TFile)) {
+      // Target note does not exist yet: create it through the
+      // template-aware API when available (1.16+), else give up quietly.
+      try {
+        const fm = this.app.fileManager as unknown as {
+          createNewNote?: (options: unknown) => Promise<unknown>;
+        };
+        if (typeof fm.createNewNote === 'function') {
+          const slash = notePath.lastIndexOf('/');
+          const created = await fm.createNewNote({
+            name: slash >= 0 ? notePath.slice(slash + 1) : notePath,
+            parent: slash >= 0 ? notePath.slice(0, slash) : undefined,
+          });
+          file = created instanceof TFile ? created : null;
+        }
+      } catch (error) {
+        console.error(
+          '[progress-bar-plugin] Could not create write-back target note:',
+          error
+        );
+        return;
+      }
+    }
     if (!(file instanceof TFile)) {
       return;
     }

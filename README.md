@@ -298,11 +298,11 @@ legend: Docs {current_progress}/{total}
 
 ### Weekly, inverted, and cross-note bars
 
-`cadence: weekly` accumulates one value per week (keyed by Monday): clicks add into the current week, `{streak}` counts consecutive active weeks. `invert: true` flips an at-most goal (e.g. cigarettes left): the fill and `{percent}` show completion, clicks count the value down, and reset returns to `total`. `targetNote: Other.md` points a tasks/property bar at another note, and `writeTo: energy` mirrors every manual change into that note's frontmatter (`energy: 5`) — so a dashboard note can track a habits note, or a habits note can publish into a dashboard.
+`cadence: weekly` accumulates one value per week (keyed by Monday): clicks add into the current week, `{streak}` counts consecutive active weeks. `invert: true` flips an at-most goal (e.g. cigarettes left): the fill and `{percent}` show completion, clicks count the value down, and reset returns to `total`. `targetNote: Other.md` points a tasks/property bar at another note, and `writeTo: energy` mirrors every manual change into that note's frontmatter (`energy: 5`) — creating the target note from your default template first when it does not exist yet (Obsidian 1.16+) — so a dashboard note can track a habits note, or a habits note can publish into a dashboard.
 
 ### Sentence logging and agents
 
-The **Log progress by sentence** command takes one line — `Water +250`, `Water = 500`, `Water done` — resolves the bar by name, and records through the same bounded path as clicks (ambiguous names are refused, never guessed). The same surface exists for external agents as a dependency-free MCP server:
+The **Log progress by sentence** command takes one line — `Water +250`, `Water = 500`, `Water done` — resolves the bar by name, and records through the same bounded path as clicks (ambiguous names are refused, never guessed). Shortcuts, Tasker, and webhooks can use the same path without opening Obsidian: `obsidian://progress-bar?bar=Water&amount=250` (or `value=` / `done=true`). The same surface exists for external agents as a dependency-free MCP server:
 
 ```bash
 PB_PLUGIN_DIR=/path/to/<vault>/.obsidian/plugins/interactive-progress-bar-plugin bun run mcp
