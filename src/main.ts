@@ -30,6 +30,7 @@ import {
   resolveBarOptions,
   sanitizeBarName,
   streakWithGrace,
+  sumPropertyAcrossTag,
   todayISO,
   weekKeyOf,
 } from './utils';
@@ -351,6 +352,32 @@ export default class ProgressBarsPlugin
     }
     const cache = this.app.metadataCache.getFileCache(file);
     return cache?.frontmatter?.[key];
+  }
+
+  /**
+   * Sum a numeric property across notes carrying a tag (`source:
+   * rollup`). The vault walk lives here; matching/summing is the pure
+   * utils helper. Without this method every rollup bar silently read
+   * 0 and recorded it as today's truth (dialectic R7 A1).
+   */
+  async sumPropertyAcrossTag(tag: string, property: string): Promise<number> {
+    const candidates = this.app.vault.getMarkdownFiles().map((file) => {
+      const cache = this.app.metadataCache.getFileCache(file);
+      const tags: string[] = (cache?.tags ?? []).map((t) => t.tag);
+      const fmTags =
+        cache?.frontmatter?.['tags'] ?? cache?.frontmatter?.['tag'];
+      if (typeof fmTags === 'string') {
+        tags.push(fmTags);
+      } else if (Array.isArray(fmTags)) {
+        for (const t of fmTags as unknown[]) {
+          if (typeof t === 'string') {
+            tags.push(t);
+          }
+        }
+      }
+      return { tags, values: cache?.frontmatter ?? {} };
+    });
+    return sumPropertyAcrossTag(candidates, tag, property);
   }
 
   /** Write a numeric frontmatter value (write-back target note). */
@@ -765,10 +792,13 @@ export default class ProgressBarsPlugin
       const withTotals = Object.values(data).filter(
         (e) => e.total !== undefined
       );
-      // Ended life ranges are excluded: a finished bar must not gate
-      // today's perfect verdict forever (dialectic R6 D5 analogue).
+      // Out-of-window life ranges are excluded both ways: ended bars
+      // must not gate forever (R6), and not-yet-started bars must not
+      // gate today either (dialectic R7 A7).
       const liveEntries = withTotals.filter(
-        (e) => !(e.lifeTo !== undefined && e.lifeTo < today)
+        (e) =>
+          !(e.lifeTo !== undefined && e.lifeTo < today) &&
+          !(e.lifeFrom !== undefined && e.lifeFrom > today)
       );
       const minimumEntries = liveEntries.filter((e) => e.minimum);
       const relevant = minimumEntries.length > 0 ? minimumEntries : liveEntries;

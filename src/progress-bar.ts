@@ -319,9 +319,12 @@ export class ProgressBar extends MarkdownRenderChild {
 
   private async initialize(): Promise<void> {
     // Clamp on load: a saved value can exceed a since-edited smaller total.
+    // Derived bars clamp to effectiveTotal (tasks/table live totals set
+    // during loadDerivedProgress): re-clamping to the declared total made
+    // the first render disagree with every later refresh (dialectic R7 A2).
     this.progress = clampToTotal(
       await this.loadInitialProgress(),
-      this.options.total
+      this.effectiveTotal
     );
     if (this.cancelled) {
       return; // unloaded while loading: never render or register (R6 D2)
@@ -427,11 +430,17 @@ export class ProgressBar extends MarkdownRenderChild {
 
   /** Recompute a derived bar after its source note changed. */
   async refreshDerived(): Promise<void> {
-    if (!this.isDerived) {
+    if (!this.isDerived || this.cancelled) {
       return;
     }
     this.runtimeWarnings = [];
     const value = await this.loadDerivedProgress();
+    if (this.cancelled) {
+      // Unloaded while the refresh was in flight: never re-register a
+      // dead bar in the perfect-day registry (dialectic R7 A3 — the R6
+      // guard covered initialize only).
+      return;
+    }
     this.progress = clampToTotal(value, this.effectiveTotal);
     this.updateRegistry();
     this.applyFill();
@@ -574,6 +583,11 @@ export class ProgressBar extends MarkdownRenderChild {
         break;
     }
     const clamped = clampToTotal(derived, this.effectiveTotal);
+    if (this.cancelled) {
+      // Unloaded mid-load: a dead bar must not persist snapshots or
+      // rotate history after unload (the other half of R7 A3).
+      return clamped;
+    }
     // Snapshot today's derived value so streaks/history stay truthful
     // across renders — but skip the write entirely when unchanged:
     // metadata-refresh storms must not rotate backups per event.
@@ -1148,8 +1162,18 @@ export class ProgressBar extends MarkdownRenderChild {
     );
     const peers = ProgressBar.registry.get(this.notePath);
     const peerValues = peers === undefined ? [] : [...peers.values()];
-    const minimumPeers = peerValues.filter((p) => p.minimum);
-    const relevant = minimumPeers.length > 0 ? minimumPeers : peerValues;
+    // Life window, mirroring the perfect-day export: bars outside
+    // their life range today (ended or not yet started) do not gate
+    // the verdict, on this surface either (dialectic R7 A7/T4).
+    const livePeers = peerValues.filter((p) => {
+      const { lifeFrom, lifeTo } = p.component.options;
+      return (
+        (lifeFrom === '' || lifeFrom <= today) &&
+        (lifeTo === '' || lifeTo >= today)
+      );
+    });
+    const minimumPeers = livePeers.filter((p) => p.minimum);
+    const relevant = minimumPeers.length > 0 ? minimumPeers : livePeers;
     const perfect =
       relevant.length > 0 && relevant.every((p) => p.pct >= 100)
         ? 'perfect day'
@@ -1535,7 +1559,10 @@ export class ProgressBar extends MarkdownRenderChild {
             });
         }
         // Status transitions (Reading-Goal pattern): threshold label
-        // written to the status property on every manual change.
+        // written to the status property on every manual change. Below
+        // the lowest threshold statusForPercent returns '' — write it
+        // anyway so the property mirrors live state instead of keeping
+        // a stale label forever (dialectic R7 A4).
         if (
           this.options.statusTo !== '' &&
           this.options.statusRulesRaw !== '' &&
@@ -1545,20 +1572,18 @@ export class ProgressBar extends MarkdownRenderChild {
             this.displayPercent(),
             this.options.statusRulesRaw
           );
-          if (label !== '') {
-            void this.host
-              .writePropertyValue(
-                this.sourceNotePath,
-                this.options.statusTo,
-                label
-              )
-              .catch((error: unknown) => {
-                console.error(
-                  '[progress-bar-plugin] Failed to write status:',
-                  error
-                );
-              });
-          }
+          void this.host
+            .writePropertyValue(
+              this.sourceNotePath,
+              this.options.statusTo,
+              label
+            )
+            .catch((error: unknown) => {
+              console.error(
+                '[progress-bar-plugin] Failed to write status:',
+                error
+              );
+            });
         }
       })
       .catch((error: unknown) => {

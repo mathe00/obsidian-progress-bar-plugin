@@ -51,6 +51,28 @@ describe('findProgressFences', () => {
     const text = '```progress-bar\r\nname: A\r\n```';
     expect(findProgressFences(text)).toHaveLength(1);
   });
+
+  it('finds blockquote fences and strips the quote prefix from the source', () => {
+    const text = '> ```progress-bar\n> name: Quoted\n> total: 10\n> ```';
+    const fences = findProgressFences(text);
+    expect(fences).toHaveLength(1);
+    expect(fences[0]?.source).toContain('name: Quoted');
+    expect(fences[0]?.source).not.toContain('>');
+  });
+
+  it('finds list-item fences', () => {
+    const text = '- ```progress-bar\n  name: Listed\n  ```';
+    const fences = findProgressFences(text);
+    expect(fences).toHaveLength(1);
+    expect(fences[0]?.source).toContain('name: Listed');
+  });
+
+  it('does not let a single-line code span swallow the next fence', () => {
+    const text = '```code```\n```progress-bar\nname: After\n```';
+    const fences = findProgressFences(text);
+    expect(fences).toHaveLength(1);
+    expect(fences[0]?.source).toContain('name: After');
+  });
 });
 
 describe('buildDecorations', () => {

@@ -27,6 +27,7 @@ import {
   sanitizeBarName,
   streakWithGrace,
   stripQuotes,
+  sumPropertyAcrossTag,
   timeFraction,
   todayISO,
   trendDelta,
@@ -627,5 +628,27 @@ describe('parseBarGroup and buildBarBlock', () => {
     expect(block).toContain('total: 3000');
     expect(block).toContain('animation: wave');
     expect(block.endsWith('```\n')).toBe(true);
+  });
+});
+
+describe('sumPropertyAcrossTag', () => {
+  const candidates = [
+    { tags: ['#Books'], values: { pages: 10 } },
+    { tags: ['books'], values: { pages: 'many' } },
+    { tags: ['other'], values: { pages: 5 } },
+    { tags: ['#books'], values: { other: 7 } },
+  ];
+
+  it('sums numeric values across notes carrying the tag', () => {
+    expect(sumPropertyAcrossTag(candidates, '#books', 'pages')).toBe(10);
+  });
+
+  it('matches tags case-insensitively, with or without #', () => {
+    expect(sumPropertyAcrossTag(candidates, 'BOOKS', 'pages')).toBe(10);
+  });
+
+  it('returns 0 for an empty tag or property', () => {
+    expect(sumPropertyAcrossTag(candidates, '', 'pages')).toBe(0);
+    expect(sumPropertyAcrossTag(candidates, '#books', '')).toBe(0);
   });
 });

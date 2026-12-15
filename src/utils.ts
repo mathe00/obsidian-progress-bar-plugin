@@ -1184,6 +1184,44 @@ export function statusForPercent(percent: number, rulesRaw: string): string {
   return bestLabel;
 }
 
+/** One candidate note for a rollup sum: its tags and frontmatter values. */
+export interface RollupCandidate {
+  tags: readonly string[];
+  values: Readonly<Record<string, unknown>>;
+}
+
+/**
+ * Sum one numeric frontmatter property across candidate notes carrying
+ * a tag (rollup semantics). Pure: the vault walk lives in the host
+ * (main.ts), this owns matching only. Tags compare case-insensitively
+ * with or without a leading '#'; non-numeric values contribute 0
+ * (dialectic R7 A1: the host method must exist and be truthful).
+ */
+export function sumPropertyAcrossTag(
+  candidates: readonly RollupCandidate[],
+  tag: string,
+  property: string
+): number {
+  const wanted = tag.replace(/^#/, '').trim().toLowerCase();
+  if (wanted === '' || property === '') {
+    return 0;
+  }
+  let sum = 0;
+  for (const candidate of candidates) {
+    const tagged = candidate.tags.some(
+      (t) => t.replace(/^#/, '').trim().toLowerCase() === wanted
+    );
+    if (!tagged) {
+      continue;
+    }
+    const value = candidate.values[property];
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      sum += value;
+    }
+  }
+  return sum;
+}
+
 /**
  * Read one row of a markdown table by first-cell label: returns the
  * numeric done/total cells from the `done`/`total` header columns

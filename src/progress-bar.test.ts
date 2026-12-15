@@ -833,6 +833,88 @@ describe('ProgressBar', () => {
     expect(writeBack).toHaveBeenCalledWith('notes/today.md', 'energy', 5);
   });
 
+  it('renders rollup bars from the host tag sum (R7 A1)', async () => {
+    const { host } = createHost();
+    host.sumPropertyAcrossTag = vi.fn(() => Promise.resolve(40));
+    const { containerEl } = await mount(
+      'name: Roll\nsource: rollup\ntagFilter: #books\nproperty: pages\ntotal: 100',
+      host
+    );
+    expect(host.sumPropertyAcrossTag).toHaveBeenCalledWith('#books', 'pages');
+    const { fillEl } = queryFill(containerEl);
+    expect(fillEl.style.width).toBe('40%');
+  });
+
+  it('does not re-clamp derived table values to the declared total on first render (R7 A2)', async () => {
+    const table = [
+      '| task | done | total |',
+      '|---|---|---|',
+      '| Reading | 250 | 300 |',
+      '',
+    ].join('\n');
+    const { host } = createHost({ content: table });
+    const { containerEl } = await mount(
+      'name: Tally\nsource: table\ntableRowKey: Reading\ntotal: 100',
+      host
+    );
+    const { fillEl } = queryFill(containerEl);
+    expect(Number.parseFloat(fillEl.style.width)).toBeCloseTo(83.33, 1);
+  });
+
+  it('never persists a derived refresh that resolves after unload (R7 A3)', async () => {
+    const { host, adapter } = createHost();
+    let calls = 0;
+    let resolveSecond: (value: unknown) => void = () => undefined;
+    host.getPropertyValue = () => {
+      calls += 1;
+      if (calls === 1) {
+        return Promise.resolve(10);
+      }
+      return new Promise<unknown>((resolve) => {
+        resolveSecond = resolve;
+      });
+    };
+    const { bar } = await mount(
+      'name: Zombie\nsource: property\nproperty: level\ntotal: 100',
+      host
+    );
+    await flush();
+    const refreshing = bar.refreshDerived();
+    bar.onunload();
+    resolveSecond(90);
+    await refreshing;
+    await flush();
+    const saved = JSON.parse(adapter.content ?? '{}') as Record<
+      string,
+      { history?: Record<string, number> }
+    >;
+    const entry = saved['notes/today.md-Zombie'];
+    expect(Object.values(entry?.history ?? {})).not.toContain(90);
+  });
+
+  it('clears the status property below the lowest threshold (R7 A4)', async () => {
+    const writeBack = vi.fn(() => Promise.resolve());
+    const { host } = createHost();
+    host.writePropertyValue = writeBack;
+    const { containerEl } = await mount(
+      'name: Mood\ntotal: 100\ninitialProgress: 95\nincrement: 5\nstatusTo: mood\nstatusRules: 100:Finished',
+      host
+    );
+    const { trackEl } = queryFill(containerEl);
+    trackEl.dispatchEvent(new MouseEvent('click', { button: 0 }));
+    await flush();
+    await flush();
+    expect(writeBack).toHaveBeenCalledWith(
+      'notes/today.md',
+      'mood',
+      'Finished'
+    );
+    trackEl.dispatchEvent(new MouseEvent('contextmenu'));
+    await flush();
+    await flush();
+    expect(writeBack).toHaveBeenCalledWith('notes/today.md', 'mood', '');
+  });
+
   it('renders {eta}, {perDay}, and {trend7} from recorded history', async () => {
     const { host, adapter } = createHost();
     const history: Record<string, number> = {};

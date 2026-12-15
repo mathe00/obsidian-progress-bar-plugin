@@ -21,10 +21,34 @@ export interface ProgressFence {
 }
 
 /**
+ * Strip blockquote/list container prefixes (repeatedly) for fence
+ * matching: `> ```progress-bar`, `- ```progress-bar`, `1. ```…`.
+ * Pure top-level indentation beyond 3 spaces is intentionally not
+ * stripped — in Markdown that is an indented code sample, and the
+ * Reading-view processor does not fire there either (R7 A6 scope).
+ */
+function stripContainerPrefix(line: string): string {
+  let stripped = line;
+  for (;;) {
+    const marker = /^\s{0,3}(?:>\s?|[-*+]\s+|\d{1,9}[.)]\s+)/.exec(stripped);
+    if (marker === null) {
+      return stripped;
+    }
+    stripped = stripped.slice(marker[0].length);
+  }
+}
+
+/**
  * Find progress-bar fences by line scan (singular + plural, CRLF and
- * info-string tolerant, nested-code-sample aware): a fence nested
- * inside another fenced block is sample text, not a live bar, and a
- * four-backtick fence closes only on a >=4-backtick line (R6 D3).
+ * info-string tolerant, nested-code-sample aware, container aware):
+ * a fence nested inside another fenced block is sample text, not a
+ * live bar, and a four-backtick fence closes only on a >=4-backtick
+ * line (R6 D3). Fences in blockquotes/list items match after
+ * container stripping — Reading view renders them via Obsidian's
+ * processor, so Live Preview must agree (R7 A6). A backtick fence
+ * whose info string contains a backtick is a code span, not an
+ * opening fence (CommonMark), so a ```code``` one-liner no longer
+ * swallows the next real bar as its body.
  */
 export function findProgressFences(text: string): ProgressFence[] {
   const fences: ProgressFence[] = [];
@@ -35,48 +59,58 @@ export function findProgressFences(text: string): ProgressFence[] {
     len: number;
     kind: 'single' | 'group' | 'other';
     start: number;
-    bodyStart: number;
+    container: boolean;
+    bodyLines: string[];
   } | null = null;
   for (const rawLine of lines) {
     const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
     const lineStart = offset;
     offset += rawLine.length + 1;
     if (inFence !== null) {
+      const candidate = inFence.container ? stripContainerPrefix(line) : line;
       const close = new RegExp(
         `^\\s{0,3}${inFence.char}{${inFence.len},}\\s*$`
-      ).test(line);
+      ).test(candidate);
       if (close) {
         if (inFence.kind !== 'other') {
           fences.push({
             from: inFence.start,
             to: lineStart + rawLine.length,
             kind: inFence.kind,
-            source: text.slice(inFence.bodyStart, lineStart),
+            source:
+              inFence.bodyLines.length > 0
+                ? `${inFence.bodyLines.join('\n')}\n`
+                : '',
           });
         }
         inFence = null;
+      } else if (inFence.kind !== 'other') {
+        inFence.bodyLines.push(candidate);
       }
       continue;
     }
-    const open = /^\s{0,3}(`{3,}|~{3,})\s*(progress-bars?)\b.*$/.exec(line);
-    if (open?.[1] !== undefined && open[2] !== undefined) {
+    const match = stripContainerPrefix(line);
+    const fenceRun = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(match);
+    if (fenceRun?.[1] !== undefined && fenceRun[2] !== undefined) {
+      const run = fenceRun[1];
+      const rest = fenceRun[2];
+      const char = run[0] as string;
+      if (char === '`' && rest.includes('`')) {
+        continue; // code span one-liner, not a fence opening
+      }
+      const progress = /^\s*(progress-bars?)\b/.exec(rest);
       inFence = {
-        char: open[1][0] as string,
-        len: open[1].length,
-        kind: open[2] === 'progress-bars' ? 'group' : 'single',
+        char,
+        len: run.length,
+        kind:
+          progress?.[1] === undefined
+            ? 'other'
+            : progress[1] === 'progress-bars'
+              ? 'group'
+              : 'single',
         start: lineStart,
-        bodyStart: lineStart + rawLine.length + 1,
-      };
-      continue;
-    }
-    const otherOpen = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
-    if (otherOpen?.[1] !== undefined) {
-      inFence = {
-        char: otherOpen[1][0] as string,
-        len: otherOpen[1].length,
-        kind: 'other',
-        start: lineStart,
-        bodyStart: lineStart + rawLine.length + 1,
+        container: match !== line,
+        bodyLines: [],
       };
     }
   }
@@ -178,17 +212,28 @@ export function buildDecorations(
 /** The editor extension: rebuilds decorations on doc/file changes. */
 export function livePreviewExtension(host: ProgressBarHost): Extension {
   let lastPath = '';
+  let lastFingerprint = '';
   const field = StateField.define<ReturnType<typeof buildDecorations>>({
     create(state) {
       lastPath = state.field(editorInfoField, false)?.file?.path ?? '';
+      lastFingerprint = JSON.stringify(host.settings);
       return buildDecorations(state.doc.toString(), host, lastPath);
     },
     update(value, tr) {
       const path = tr.state.field(editorInfoField, false)?.file?.path ?? '';
-      if (!tr.docChanged && path === lastPath) {
+      const fingerprint = JSON.stringify(host.settings);
+      // Settings-only changes rebuild too (opportunistic R7 A5 fix):
+      // widget eq() already compares fingerprints, but the cached
+      // decorations were never recomputed to consult it.
+      if (
+        !tr.docChanged &&
+        path === lastPath &&
+        fingerprint === lastFingerprint
+      ) {
         return value;
       }
       lastPath = path;
+      lastFingerprint = fingerprint;
       return buildDecorations(tr.newDoc.toString(), host, path);
     },
     provide: (f) => EditorView.decorations.from(f),
