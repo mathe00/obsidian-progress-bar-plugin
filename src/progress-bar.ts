@@ -233,6 +233,9 @@ export class ProgressBar extends MarkdownRenderChild {
   private runtimeWarnings: string[] = [];
   /** Pending long-press (touch reset) timer; null when not pressing. */
   private pressTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Debounced drag persist timer + the value it will write. */
+  private persistTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingPersistValue: number | null = null;
   /** Set when a long-press fired, so the trailing pointerup click is eaten. */
   private suppressNextClick = false;
 
@@ -332,6 +335,15 @@ export class ProgressBar extends MarkdownRenderChild {
   override onunload(): void {
     ProgressBar.registry.get(this.notePath)?.delete(this.instanceId);
     ProgressBar.instances.delete(this);
+    // Flush a debounced drag persist so the last scrubbed value lands.
+    if (this.persistTimer !== null) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+      if (this.pendingPersistValue !== null) {
+        void this.writePersisted(this.pendingPersistValue);
+        this.pendingPersistValue = null;
+      }
+    }
   }
 
   /** Recompute a derived bar after its source note changed. */
@@ -1033,7 +1045,7 @@ export class ProgressBar extends MarkdownRenderChild {
         const value = this.options.invert
           ? this.effectiveTotal * (1 - fraction)
           : this.effectiveTotal * fraction;
-        this.setProgress(value);
+        this.setProgress(value, { deferPersist: true });
       }
     );
     this.registerDomEvent(this.trackEl, 'pointerup', () => {
@@ -1179,7 +1191,7 @@ export class ProgressBar extends MarkdownRenderChild {
   }
 
   /** Single funnel for state changes: update memory, then reflect in DOM. */
-  private setProgress(value: number): void {
+  private setProgress(value: number, opts?: { deferPersist?: boolean }): void {
     // Derived bars (time/tasks/property) are read-only projections of
     // their source; clicks and keys never write over the source data.
     if (this.isDerived) {
@@ -1196,10 +1208,40 @@ export class ProgressBar extends MarkdownRenderChild {
     this.applyFill();
     this.renderHistory();
     this.playWaveFlourish();
-    void this.persistProgress(this.progress);
+    void this.persistProgress(this.progress, opts?.deferPersist ?? false);
   }
 
-  private persistProgress(value: number): Promise<void> {
+  /**
+   * Persist now, or trailing-debounce during drag-scrub: each save
+   * rotates backups and verifies, so a pointermove storm must not
+   * become a write storm. An immediate persist cancels any pending
+   * deferred write (its value is already superseded).
+   */
+  private persistProgress(value: number, defer = false): Promise<void> {
+    if (defer) {
+      this.pendingPersistValue = value;
+      if (this.persistTimer !== null) {
+        clearTimeout(this.persistTimer);
+      }
+      this.persistTimer = setTimeout(() => {
+        this.persistTimer = null;
+        const pending = this.pendingPersistValue;
+        this.pendingPersistValue = null;
+        if (pending !== null) {
+          void this.writePersisted(pending);
+        }
+      }, 250);
+      return Promise.resolve();
+    }
+    if (this.persistTimer !== null) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+      this.pendingPersistValue = null;
+    }
+    return this.writePersisted(value);
+  }
+
+  private writePersisted(value: number): Promise<void> {
     return this.host.memory
       .recordProgress(this.memoryKey, this.persistDate, value, {
         graceDays: this.options.graceDays,

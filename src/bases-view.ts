@@ -85,6 +85,13 @@ export class ProgressBasesView extends BasesView {
     super(controller);
   }
 
+  override onunload(): void {
+    if (this.debounceTimer !== null) {
+      clearTimeout(this.debounceTimer);
+      this.debounceTimer = null;
+    }
+  }
+
   override onDataUpdated(): void {
     if (this.debounceTimer !== null) {
       clearTimeout(this.debounceTimer);

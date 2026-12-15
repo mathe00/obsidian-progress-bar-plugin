@@ -736,7 +736,7 @@ describe('ProgressBar', () => {
   });
 
   it('scrubs the value by dragging across the track', async () => {
-    const { host } = createHost();
+    const { host, adapter } = createHost();
     const { containerEl } = await mount(
       'name: Drag\ntotal: 100\ninitialProgress: 10',
       host
@@ -766,6 +766,15 @@ describe('ProgressBar', () => {
     trackEl.dispatchEvent(new MouseEvent('click', { button: 0 }));
     await flush();
     expect(fillEl.style.width).toBe('60%');
+    // The debounced drag persist lands the final scrubbed value.
+    await new Promise<void>((resolve) => setTimeout(resolve, 350));
+    await flush();
+    expect(fillEl.style.width).toBe('60%');
+    const saved = JSON.parse(adapter.content ?? '{}') as Record<
+      string,
+      { progress: number }
+    >;
+    expect(saved['notes/today.md-Drag']?.progress).toBe(60);
   });
 
   it('renders {perfect} when every bar in the note is complete', async () => {
