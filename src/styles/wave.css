@@ -9,3 +9,22 @@
     background-position: 200% 0;
   }
 }
+
+/* Keyboard focus on the bar track (slider pattern, DESK-KEYBOARD). */
+[data-progress-bar]:focus-visible {
+  outline: 2px solid var(--interactive-accent, #4c6ef5);
+  outline-offset: 2px;
+}
+
+/* Inline source warnings (unknown/invalid options). */
+.progress-bar-warning {
+  color: var(--text-warning, #b7791f);
+  text-align: center;
+}
+
+/* Reduced motion: no decorative wave sweep; JS also drops transitions. */
+@media (prefers-reduced-motion: reduce) {
+  [data-progress-bar] [style*='wave'] {
+    animation: none !important;
+  }
+}

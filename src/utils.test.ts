@@ -6,21 +6,32 @@
 import { describe, expect, it } from 'vitest';
 import {
   applyLegendTemplate,
+  buildBarBlock,
   clampToTotal,
+  countTasks,
   nextProgressAfterClick,
+  paceFraction,
+  paceLabel,
+  parseBarGroup,
   parseBarSource,
   parseIntSafe,
   percentOf,
+  recordHistoryValue,
   resolveBarOptions,
   sanitizeBarName,
+  streakWithGrace,
   stripQuotes,
+  timeFraction,
   todayISO,
 } from './utils';
 import { createDefaultSettings } from './types';
 
 describe('todayISO', () => {
-  it('formats a date as YYYY-MM-DD', () => {
-    expect(todayISO(new Date('2026-08-26T14:30:00Z'))).toBe('2026-08-26');
+  it('formats the LOCAL calendar day as YYYY-MM-DD', () => {
+    // Constructed in local time: 23:30 local must stay the same local
+    // day in every timezone (UTC formatting would roll it over).
+    expect(todayISO(new Date(2026, 7, 26, 23, 30))).toBe('2026-08-26');
+    expect(todayISO(new Date(2026, 0, 5, 0, 30))).toBe('2026-01-05');
   });
 });
 
@@ -82,9 +93,9 @@ describe('nextProgressAfterClick', () => {
     expect(nextProgressAfterClick(95, 20, 100)).toBe(100);
   });
 
-  it('wraps back to zero once the total is reached', () => {
-    expect(nextProgressAfterClick(100, 10, 100)).toBe(0);
-    expect(nextProgressAfterClick(120, 10, 100)).toBe(0);
+  it('stays clamped at the total once reached (never silently wraps to 0)', () => {
+    expect(nextProgressAfterClick(100, 10, 100)).toBe(100);
+    expect(nextProgressAfterClick(120, 10, 100)).toBe(100);
   });
 });
 
@@ -108,6 +119,13 @@ describe('applyLegendTemplate', () => {
 
   it('replaces every occurrence (legacy only replaced the first)', () => {
     expect(applyLegendTemplate('{total}/{total}', 1, 8, terms)).toBe('8/8');
+  });
+
+  it('supports the built-in {percent} placeholder', () => {
+    expect(applyLegendTemplate('Completed: {percent}%', 70, 150, terms)).toBe(
+      'Completed: 47%'
+    );
+    expect(applyLegendTemplate('{percent}%', 0, 0, terms)).toBe('0%');
   });
 });
 
@@ -140,9 +158,11 @@ describe('parseBarSource', () => {
 });
 
 describe('sanitizeBarName', () => {
-  it('keeps alphabetic characters only (legacy behavior)', () => {
-    expect(sanitizeBarName('Blue Water 2026!')).toBe('BlueWater');
-    expect(sanitizeBarName('12345')).toBe('');
+  it('keeps letters, digits, dash and underscore (no silent collisions)', () => {
+    expect(sanitizeBarName('Blue Water 2026!')).toBe('BlueWater2026');
+    expect(sanitizeBarName('water-1_glass')).toBe('water-1_glass');
+    expect(sanitizeBarName('12345')).toBe('12345');
+    expect(sanitizeBarName('!!!')).toBe('');
   });
 });
 
@@ -189,8 +209,245 @@ describe('resolveBarOptions', () => {
     expect(options.animation).toBe('smooth');
   });
 
-  it('sanitizes names and generates a fallback when empty', () => {
-    expect(resolveBarOptions('name: B4r!', settings, fixedId).name).toBe('Br');
-    expect(resolveBarOptions('', settings, fixedId).name).toBe('bar-abcd1');
+  it('sanitizes names and generates a stable fallback when empty', () => {
+    expect(resolveBarOptions('name: B4r!', settings, fixedId).name).toBe('B4r');
+    // Deterministic: the same unnamed source resolves to the same key
+    // on every render (a random suffix lost progress between renders).
+    const first = resolveBarOptions('total: 10', settings).name;
+    const second = resolveBarOptions('total: 10', settings).name;
+    expect(first).toBe(second);
+    expect(first).toMatch(/^bar-/);
+    expect(first).not.toBe(resolveBarOptions('total: 20', settings).name);
+  });
+
+  it('warns on unknown options and invalid numeric values', () => {
+    const options = resolveBarOptions(
+      'name: Broken\ntotla: 3000\ntotal: 0\nincrement: -5',
+      settings
+    );
+    expect(options.warnings).toContain('unknown option "totla"');
+    expect(options.warnings).toContain('invalid total "0"');
+    expect(options.warnings).toContain('invalid increment "-5"');
+    // Falls back to safe defaults instead of a dead 0% bar.
+    expect(options.total).toBe(settings.total);
+    expect(options.increment).toBe(10);
+  });
+
+  it('warns on invalid colors and falls back to settings colors', () => {
+    const options = resolveBarOptions(
+      'name: C\ncolor: notacolor\nbackgroundColor: #12zz45',
+      settings
+    );
+    expect(options.warnings).toContain('invalid color "notacolor"');
+    expect(options.warnings).toContain('invalid backgroundColor "#12zz45"');
+    expect(options.color).toBe(settings.barColor);
+    expect(options.backgroundColor).toBe(settings.backgroundColor);
+    // Valid hex / named colors pass untouched. (Functional rgb() with
+    // commas cannot survive the legacy comma-splitting parser, so the
+    // named-color path is the realistic in-block form.)
+    const ok = resolveBarOptions(
+      'name: C\ncolor: #00ff00\nbackgroundColor: red',
+      settings
+    );
+    expect(ok.warnings).toEqual([]);
+    expect(ok.color).toBe('#00ff00');
+  });
+
+  it('keeps the unnamed fallback stable across cosmetic edits', () => {
+    const a = resolveBarOptions(
+      'total: 100\nincrement: 10\nlegend: Hi {current_progress}',
+      settings
+    ).name;
+    const recolored = resolveBarOptions(
+      'total: 100\nincrement: 10\nlegend: Hi {current_progress}\ncolor: #ff0000\nwidth: 50%',
+      settings
+    ).name;
+    expect(recolored).toBe(a);
+  });
+
+  it('produces no warnings for a well-formed block', () => {
+    const options = resolveBarOptions(
+      'name: Water\ntotal: 3000\nincrement: 50',
+      settings
+    );
+    expect(options.warnings).toEqual([]);
+  });
+
+  it('resolves SOTA source/history/pace options with warnings on invalid values', () => {
+    const options = resolveBarOptions(
+      'name: Sprint\nsource: time\ntimeRange: week\nhistoryView: heatmap\ngraceDays: 2\nstartDate: 2026-01-01\ndeadline: 2026-02-01',
+      settings
+    );
+    expect(options.sourceMode).toBe('time');
+    expect(options.timeRange).toBe('week');
+    expect(options.historyView).toBe('heatmap');
+    expect(options.graceDays).toBe(2);
+    expect(options.deadline).toBe('2026-02-01');
+    expect(options.warnings).toEqual([]);
+
+    const bad = resolveBarOptions(
+      'name: X\nsource: moon\ntimeRange: eon\nhistoryView: sparkle\ngraceDays: -3\ndeadline: soon',
+      settings
+    );
+    expect(bad.sourceMode).toBe('manual');
+    expect(bad.timeRange).toBe('day');
+    expect(bad.warnings).toContain('invalid source "moon"');
+    expect(bad.warnings).toContain('invalid timeRange "eon"');
+    expect(bad.warnings).toContain('invalid historyView "sparkle"');
+    expect(bad.warnings).toContain('invalid graceDays "-3"');
+    expect(bad.warnings).toContain(
+      'invalid deadline "soon" (expected YYYY-MM-DD)'
+    );
+  });
+
+  it('warns when time/custom or property essentials are missing', () => {
+    const custom = resolveBarOptions(
+      'source: time\ntimeRange: custom',
+      settings
+    );
+    expect(custom.warnings).toContain(
+      'timeRange custom needs start and end (YYYY-MM-DD)'
+    );
+    const prop = resolveBarOptions('source: property', settings);
+    expect(prop.warnings).toContain('source property needs a property key');
+  });
+});
+
+describe('timeFraction', () => {
+  it('computes the local day fraction', () => {
+    const noon = new Date(2026, 0, 15, 12, 0, 0);
+    expect(timeFraction('day', noon)).toBeCloseTo(0.5, 5);
+    expect(timeFraction('day', new Date(2026, 0, 15, 0, 0, 0))).toBe(0);
+  });
+
+  it('computes week fraction from local Monday', () => {
+    // 2026-01-15 is a Thursday; Monday of that week is 2026-01-12.
+    const thursdayNoon = new Date(2026, 0, 15, 12, 0, 0);
+    expect(timeFraction('week', thursdayNoon)).toBeCloseTo(3.5 / 7, 5);
+  });
+
+  it('computes custom window fractions and clamps', () => {
+    const mid = new Date(2026, 0, 15, 12, 0, 0);
+    expect(timeFraction('custom', mid, '2026-01-15', '2026-01-16')).toBeCloseTo(
+      0.5,
+      5
+    );
+    expect(timeFraction('custom', mid, '2026-01-16', '2026-01-15')).toBe(0);
+    expect(timeFraction('custom', mid, '', '')).toBe(0);
+  });
+});
+
+describe('countTasks', () => {
+  const note = [
+    '# Plan',
+    '- [x] Ship it',
+    '- [ ] Polish',
+    '- [X] Docs',
+    'not a task',
+    '- plain bullet',
+  ].join('\n');
+
+  it('counts done and total checkboxes', () => {
+    expect(countTasks(note)).toEqual({ done: 2, total: 3 });
+  });
+
+  it('filters by case-insensitive substring', () => {
+    expect(countTasks(note, 'ship')).toEqual({ done: 1, total: 1 });
+    expect(countTasks(note, 'missing')).toEqual({ done: 0, total: 0 });
+  });
+});
+
+describe('history, streaks and pace', () => {
+  it('records history immutably and caps at 366 days', () => {
+    const base: Record<string, number> = { '2026-01-01': 5 };
+    const next = recordHistoryValue(base, '2026-01-02', 7);
+    expect(base).toEqual({ '2026-01-01': 5 });
+    expect(next).toEqual({ '2026-01-01': 5, '2026-01-02': 7 });
+
+    const big: Record<string, number> = {};
+    for (let i = 0; i < 400; i++) {
+      const d = new Date(2025, 0, 1 + i);
+      big[todayISO(d)] = i;
+    }
+    const capped = recordHistoryValue(big, '2027-01-01', 1);
+    expect(Object.keys(capped)).toHaveLength(366);
+    expect(capped['2025-01-01']).toBeUndefined();
+  });
+
+  it('computes strict streaks ending today or yesterday', () => {
+    const history = {
+      '2026-01-13': 1,
+      '2026-01-14': 2,
+      '2026-01-15': 1,
+    };
+    expect(streakWithGrace(history, '2026-01-15', 0)).toBe(3);
+    expect(streakWithGrace(history, '2026-01-16', 0)).toBe(3);
+    expect(streakWithGrace(history, '2026-01-18', 0)).toBe(0);
+    expect(streakWithGrace({}, '2026-01-15', 2)).toBe(0);
+  });
+
+  it('tolerates grace days inside a streak', () => {
+    const history = { '2026-01-13': 1, '2026-01-15': 1 };
+    expect(streakWithGrace(history, '2026-01-15', 0)).toBe(1);
+    expect(streakWithGrace(history, '2026-01-15', 1)).toBe(2);
+    expect(streakWithGrace(history, '2026-01-15', 5)).toBe(2);
+  });
+
+  it('derives pace fractions and labels', () => {
+    const mid = new Date(2026, 0, 15, 0, 0, 0);
+    expect(paceFraction('2026-01-01', '2026-01-31', mid)).toBeCloseTo(
+      14 / 30,
+      5
+    );
+    expect(paceFraction('bad', '2026-01-31', mid)).toBeNull();
+    expect(paceLabel(0.8, 0.5)).toBe('ahead by 30%');
+    expect(paceLabel(0.2, 0.5)).toBe('behind by 30%');
+    expect(paceLabel(0.5, 0.5)).toBe('on pace');
+    expect(paceLabel(0.5, null)).toBe('');
+  });
+});
+
+describe('parseBarGroup and buildBarBlock', () => {
+  const settings = createDefaultSettings();
+
+  it('parses a titled group, sorts by initial percent on request', () => {
+    const group = parseBarGroup(
+      [
+        'title: Sprint',
+        'sort: desc',
+        '---',
+        'name: Low\ntotal: 100\ninitialProgress: 10',
+        '---',
+        'name: High\ntotal: 100\ninitialProgress: 80',
+      ].join('\n'),
+      settings
+    );
+    expect(group.title).toBe('Sprint');
+    expect(group.sort).toBe('desc');
+    expect(group.bars.map((b) => b.name)).toEqual(['High', 'Low']);
+  });
+
+  it('treats a first segment without group keys as a bar', () => {
+    const group = parseBarGroup(
+      'name: Solo\ntotal: 5\n---\nname: Duo\ntotal: 5',
+      settings
+    );
+    expect(group.title).toBe('');
+    expect(group.bars.map((b) => b.name)).toEqual(['Solo', 'Duo']);
+  });
+
+  it('builds a complete fenced block with optional lines', () => {
+    const block = buildBarBlock({
+      name: 'Water',
+      total: 3000,
+      increment: 250,
+      legend: '{current_progress}/{total}',
+      color: '#0055ff',
+      animation: 'wave',
+    });
+    expect(block).toContain('```progress-bar\nname: Water');
+    expect(block).toContain('total: 3000');
+    expect(block).toContain('animation: wave');
+    expect(block.endsWith('```\n')).toBe(true);
   });
 });

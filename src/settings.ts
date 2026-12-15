@@ -8,7 +8,14 @@
 
 import { PluginSettingTab, Setting } from 'obsidian';
 import { type App } from 'obsidian';
-import { ANIMATION_MODES, type AnimationMode, isAnimationMode } from './types';
+import {
+  ANIMATION_MODES,
+  HISTORY_VIEWS,
+  type AnimationMode,
+  type HistoryView,
+  isAnimationMode,
+  isHistoryView,
+} from './types';
 import { parseIntSafe } from './utils';
 // Type-only: avoids a runtime circular dependency with the entry point.
 import type ProgressBarsPlugin from './main';
@@ -19,6 +26,51 @@ const ANIMATION_LABELS: Record<AnimationMode, string> = {
   smooth: 'Smooth',
   wave: 'Wave',
 };
+
+/** Capitalized display labels for the history view dropdown. */
+const HISTORY_VIEW_LABELS: Record<HistoryView, string> = {
+  none: 'None',
+  heatmap: 'Heatmap (12 weeks)',
+  chart: 'Chart (14 days)',
+};
+
+/**
+ * Validators for the free-text CSS fields (UX audit FORM-INLINE-VALIDATION).
+ * Previously colors/durations were persisted verbatim (`notacolor`
+ * reached data.json) while invalid totals were silently dropped with
+ * the offending text left in the field — the visible value and the
+ * stored value diverged without any feedback.
+ */
+function isCssColor(value: string): boolean {
+  const v = value.trim();
+  if (v === '') return false;
+  try {
+    if (typeof CSS !== 'undefined' && typeof CSS.supports === 'function') {
+      return CSS.supports('color', v);
+    }
+  } catch {
+    // Fall through to the hex check below.
+  }
+  return /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(v);
+}
+
+function isCssDuration(value: string): boolean {
+  return /^\d+(?:\.\d+)?(?:ms|s)$/.test(value.trim());
+}
+
+function isCssFontSize(value: string): boolean {
+  return /^\d+(?:\.\d+)?(?:px|em|rem|pt|%)$/.test(value.trim());
+}
+
+function isLegendTerm(value: string): boolean {
+  const v = value.trim();
+  return v !== '' && !/[\s{}]/.test(v);
+}
+
+function isPositiveTotal(value: string): boolean {
+  const parsed = parseIntSafe(value);
+  return parsed !== undefined && parsed > 0;
+}
 
 /** Settings tab listing every option plus inline usage documentation. */
 export class ProgressBarSettingTab extends PluginSettingTab {
@@ -44,6 +96,8 @@ export class ProgressBarSettingTab extends PluginSettingTab {
     this.addLegendFontSizeSetting();
     this.addTotalValueSetting();
     this.addResetToggleSetting();
+    this.addHistoryViewSetting();
+    this.addGraceDaysSetting();
 
     containerEl.createEl('hr');
     this.renderDocumentation();
@@ -57,78 +111,129 @@ export class ProgressBarSettingTab extends PluginSettingTab {
     await this.plugin.saveSettings();
   }
 
+  /**
+   * On blur, an invalid field value is replaced by the still-valid
+   * stored value and marked aria-invalid, so what the user sees is
+   * always what is persisted (no silent divergence). Typing is never
+   * interrupted: validation only runs on blur.
+   */
+  private attachBlurValidation(
+    inputEl: HTMLInputElement,
+    isValid: (value: string) => boolean,
+    validValue: () => string
+  ): void {
+    inputEl.addEventListener('blur', () => {
+      if (isValid(inputEl.value)) {
+        inputEl.removeAttribute('aria-invalid');
+        inputEl.removeAttribute('title');
+        return;
+      }
+      inputEl.value = validValue();
+      inputEl.setAttribute('aria-invalid', 'true');
+      inputEl.setAttribute('title', 'Invalid value — previous value restored');
+    });
+    inputEl.addEventListener('input', () => {
+      inputEl.removeAttribute('aria-invalid');
+      inputEl.removeAttribute('title');
+    });
+    inputEl.addEventListener('focus', () => {
+      inputEl.removeAttribute('aria-invalid');
+      inputEl.removeAttribute('title');
+    });
+  }
+
   private addTextTermSetting(): void {
     new Setting(this.containerEl)
       .setName('Progress Term')
       .setDesc(
         'Placeholder replaced by the current progress inside legend texts.'
       )
-      .addText((text) =>
-        text
+      .addText((text) => {
+        this.attachBlurValidation(
+          text.inputEl,
+          isLegendTerm,
+          () => this.plugin.settings.progressTerm
+        );
+        return text
           .setPlaceholder('current_progress')
           .setValue(this.plugin.settings.progressTerm)
           .onChange((value) => {
-            if (value.trim() === '') {
+            if (!isLegendTerm(value)) {
               return;
             }
             this.plugin.settings.progressTerm = value;
             void this.persist();
-          })
-      );
+          });
+      });
   }
 
   private addTotalTermSetting(): void {
     new Setting(this.containerEl)
       .setName('Total Term')
       .setDesc('Placeholder replaced by the total inside legend texts.')
-      .addText((text) =>
-        text
+      .addText((text) => {
+        this.attachBlurValidation(
+          text.inputEl,
+          isLegendTerm,
+          () => this.plugin.settings.totalTerm
+        );
+        return text
           .setPlaceholder('total')
           .setValue(this.plugin.settings.totalTerm)
           .onChange((value) => {
-            if (value.trim() === '') {
+            if (!isLegendTerm(value)) {
               return;
             }
             this.plugin.settings.totalTerm = value;
             void this.persist();
-          })
-      );
+          });
+      });
   }
 
   private addBarColorSetting(): void {
     new Setting(this.containerEl)
       .setName('Default Bar Color')
       .setDesc('Default fill color of the progress bar.')
-      .addText((text) =>
-        text
+      .addText((text) => {
+        this.attachBlurValidation(
+          text.inputEl,
+          isCssColor,
+          () => this.plugin.settings.barColor
+        );
+        return text
           .setPlaceholder('#4caf50')
           .setValue(this.plugin.settings.barColor)
           .onChange((value) => {
-            if (value.trim() === '') {
+            if (!isCssColor(value)) {
               return;
             }
             this.plugin.settings.barColor = value;
             void this.persist();
-          })
-      );
+          });
+      });
   }
 
   private addBackgroundColorSetting(): void {
     new Setting(this.containerEl)
       .setName('Default Background Color')
       .setDesc('Default track color behind the bar fill.')
-      .addText((text) =>
-        text
+      .addText((text) => {
+        this.attachBlurValidation(
+          text.inputEl,
+          isCssColor,
+          () => this.plugin.settings.backgroundColor
+        );
+        return text
           .setPlaceholder('#e0e0e0')
           .setValue(this.plugin.settings.backgroundColor)
           .onChange((value) => {
-            if (value.trim() === '') {
+            if (!isCssColor(value)) {
               return;
             }
             this.plugin.settings.backgroundColor = value;
             void this.persist();
-          })
-      );
+          });
+      });
   }
 
   private addAnimationSetting(): void {
@@ -155,44 +260,59 @@ export class ProgressBarSettingTab extends PluginSettingTab {
     new Setting(this.containerEl)
       .setName('Transition Duration')
       .setDesc('CSS duration of the transition animation (e.g. "0.5s").')
-      .addText((text) =>
-        text
+      .addText((text) => {
+        this.attachBlurValidation(
+          text.inputEl,
+          isCssDuration,
+          () => this.plugin.settings.transitionDuration
+        );
+        return text
           .setPlaceholder('0.5s')
           .setValue(this.plugin.settings.transitionDuration)
           .onChange((value) => {
-            if (value.trim() === '') {
+            if (!isCssDuration(value)) {
               return;
             }
             this.plugin.settings.transitionDuration = value;
             void this.persist();
-          })
-      );
+          });
+      });
   }
 
   private addLegendFontSizeSetting(): void {
     new Setting(this.containerEl)
       .setName('Legend Font Size')
       .setDesc('Font size of the legend text (e.g. "0.8em").')
-      .addText((text) =>
-        text
+      .addText((text) => {
+        this.attachBlurValidation(
+          text.inputEl,
+          isCssFontSize,
+          () => this.plugin.settings.legendFontSize
+        );
+        return text
           .setPlaceholder('0.8em')
           .setValue(this.plugin.settings.legendFontSize)
           .onChange((value) => {
-            if (value.trim() === '') {
+            if (!isCssFontSize(value)) {
               return;
             }
             this.plugin.settings.legendFontSize = value;
             void this.persist();
-          })
-      );
+          });
+      });
   }
 
   private addTotalValueSetting(): void {
     new Setting(this.containerEl)
       .setName('Total Value')
       .setDesc('Default value representing 100% of the bar.')
-      .addText((text) =>
-        text
+      .addText((text) => {
+        this.attachBlurValidation(
+          text.inputEl,
+          isPositiveTotal,
+          () => `${this.plugin.settings.total}`
+        );
+        return text
           .setPlaceholder('100')
           .setValue(`${this.plugin.settings.total}`)
           .onChange((value) => {
@@ -202,14 +322,16 @@ export class ProgressBarSettingTab extends PluginSettingTab {
             }
             this.plugin.settings.total = parsed;
             void this.persist();
-          })
-      );
+          });
+      });
   }
 
   private addResetToggleSetting(): void {
     new Setting(this.containerEl)
       .setName('Enable Reset on Right Click')
-      .setDesc('Allow resetting a progress bar to zero with a right-click.')
+      .setDesc(
+        'Allow resetting a progress bar to zero with a right-click, long-press, or the Home key.'
+      )
       .addToggle((toggle) =>
         toggle
           .setValue(this.plugin.settings.enableResetOnRightClick)
@@ -218,6 +340,55 @@ export class ProgressBarSettingTab extends PluginSettingTab {
             void this.persist();
           })
       );
+  }
+
+  private addHistoryViewSetting(): void {
+    new Setting(this.containerEl)
+      .setName('Default History View')
+      .setDesc(
+        'Longitudinal view drawn under bars by default (per-bar historyView overrides).'
+      )
+      .addDropdown((dropdown) => {
+        for (const view of HISTORY_VIEWS) {
+          dropdown.addOption(view, HISTORY_VIEW_LABELS[view]);
+        }
+        return dropdown
+          .setValue(this.plugin.settings.historyView)
+          .onChange((value) => {
+            if (!isHistoryView(value)) {
+              return;
+            }
+            this.plugin.settings.historyView = value;
+            void this.persist();
+          });
+      });
+  }
+
+  private addGraceDaysSetting(): void {
+    const isGraceDays = (value: string): boolean => /^\d+$/.test(value.trim());
+    new Setting(this.containerEl)
+      .setName('Default Grace Days')
+      .setDesc(
+        'Missed days tolerated inside a {streak} before it breaks (0 = strict).'
+      )
+      .addText((text) => {
+        this.attachBlurValidation(
+          text.inputEl,
+          isGraceDays,
+          () => `${this.plugin.settings.graceDays}`
+        );
+        return text
+          .setPlaceholder('0')
+          .setValue(`${this.plugin.settings.graceDays}`)
+          .onChange((value) => {
+            const parsed = parseIntSafe(value);
+            if (parsed === undefined || parsed < 0) {
+              return;
+            }
+            this.plugin.settings.graceDays = parsed;
+            void this.persist();
+          });
+      });
   }
 
   // ------------------------------------------------------------------
@@ -241,10 +412,16 @@ export class ProgressBarSettingTab extends PluginSettingTab {
       'increment: amount added on each left click.',
       'width: CSS width of the widget (e.g. "100%").',
       'height: CSS height of the track (e.g. "30px").',
-      'legend: text below the bar; supports {current_progress} and {total}.',
+      'legend: text below the bar; supports {current_progress}, {total} and {percent}.',
       'animation: one of "instant", "smooth", "wave".',
       'transitionDuration: CSS duration of the transition (e.g. "1s").',
       'legendFontSize: font size of the legend text (e.g. "1em").',
+      'source: manual (default), time, tasks, or property — where the value comes from.',
+      'timeRange: day, week, month, year, or custom with start/end dates (source: time).',
+      'property: frontmatter key to read (source: property). taskFilter: substring filter (source: tasks).',
+      'startDate/deadline: pace window (YYYY-MM-DD) enabling the marker and {pace}.',
+      'graceDays: missed days tolerated inside {streak}. historyView: none, heatmap, or chart.',
+      'colorDark/backgroundColorDark: dark-theme color overrides.',
     ];
     containerEl.createEl('ul', {}, (ul) => {
       for (const line of optionLines) {
@@ -254,6 +431,7 @@ export class ProgressBarSettingTab extends PluginSettingTab {
 
     containerEl.createEl('h3', { text: 'Examples' });
     this.renderExample(containerEl, [
+      'name: Progress',
       'initialProgress: 50',
       'total: 200',
       'color: #ff0000',
@@ -267,12 +445,13 @@ export class ProgressBarSettingTab extends PluginSettingTab {
       'legendFontSize: 1em',
     ]);
     this.renderExample(containerEl, [
+      'name: Completed',
       'initialProgress: 70',
       'total: 150',
       'color: #00ff00',
       'width: 80%',
       'height: 20px',
-      'legend: "Completed: {current_progress}%"',
+      'legend: "Completed: {percent}%"',
       'animation: smooth',
     ]);
   }

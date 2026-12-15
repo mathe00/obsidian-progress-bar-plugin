@@ -60,6 +60,30 @@ describe('toMemoryEntry', () => {
     expect(toMemoryEntry({ date: '2026-08-26' })).toBeUndefined();
     expect(toMemoryEntry({ progress: 'many' })).toBeUndefined();
   });
+
+  it('keeps only well-formed history days', () => {
+    expect(
+      toMemoryEntry({
+        date: '2026-08-26',
+        progress: 3,
+        history: {
+          '2026-08-25': 2,
+          'not-a-date': 9,
+          '2026-08-24': 'lots',
+          '2026-08-23': -1,
+        },
+      })
+    ).toEqual({
+      date: '2026-08-26',
+      progress: 3,
+      history: { '2026-08-25': 2 },
+    });
+    // Legacy entries without history stay valid.
+    expect(toMemoryEntry({ date: '2026-08-26', progress: 1 })).toEqual({
+      date: '2026-08-26',
+      progress: 1,
+    });
+  });
 });
 
 describe('parseMemoryData', () => {
@@ -139,6 +163,52 @@ describe('ProgressMemoryStore', () => {
       unknown
     >;
     expect(Object.keys(saved)).toEqual(['keepMe']);
+  });
+
+  it('recordProgress backfills history without overwriting today', async () => {
+    const adapter = createFakeAdapter(
+      JSON.stringify({
+        'note.md-Water': {
+          date: '2026-08-26',
+          progress: 50,
+          history: { '2026-08-26': 50 },
+        },
+      })
+    );
+    const store = new ProgressMemoryStore(adapter, 'plugin-dir');
+
+    // Backfill yesterday: history grows, today's entry is untouched.
+    await store.recordProgress('note.md-Water', '2026-08-25', 30);
+    let saved = JSON.parse(adapter.written[0] ?? '{}') as Record<
+      string,
+      { date: string; progress: number; history: Record<string, number> }
+    >;
+    expect(saved['note.md-Water']?.date).toBe('2026-08-26');
+    expect(saved['note.md-Water']?.progress).toBe(50);
+    expect(saved['note.md-Water']?.history).toEqual({
+      '2026-08-25': 30,
+      '2026-08-26': 50,
+    });
+  });
+
+  it('pruneOldEntries keeps entries that carry history', async () => {
+    const adapter = createFakeAdapter(
+      JSON.stringify({
+        withHistory: {
+          date: '2026-08-20',
+          progress: 3,
+          history: { '2026-08-20': 3 },
+        },
+        legacyOld: { date: '2026-08-20', progress: 3 },
+      })
+    );
+    const store = new ProgressMemoryStore(adapter, 'plugin-dir');
+    await expect(store.pruneOldEntries('2026-08-26')).resolves.toBe(1);
+    const saved = JSON.parse(adapter.written[0] ?? '{}') as Record<
+      string,
+      unknown
+    >;
+    expect(Object.keys(saved)).toEqual(['withHistory']);
   });
 
   it('pruneOldEntries does not rewrite the file when nothing changed', async () => {

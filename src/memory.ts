@@ -10,7 +10,7 @@
  * so unit tests can pass a plain fake without mocking the `obsidian` module.
  */
 
-import { todayISO } from './utils';
+import { recordHistoryValue, todayISO } from './utils';
 import { type MemoryData, type MemoryEntry } from './types';
 
 /** Name of the persistence file living next to the built plugin. */
@@ -43,7 +43,29 @@ export function toMemoryEntry(value: unknown): MemoryEntry | undefined {
   if (typeof date !== 'string' || typeof progress !== 'number') {
     return undefined;
   }
-  return { date, progress };
+  // History is optional (older files): keep only well-formed entries.
+  const rawHistory = fields.get('history');
+  if (
+    typeof rawHistory !== 'object' ||
+    rawHistory === null ||
+    Array.isArray(rawHistory)
+  ) {
+    return { date, progress };
+  }
+  const history: Record<string, number> = {};
+  for (const [day, value] of Object.entries(
+    rawHistory as Record<string, unknown>
+  )) {
+    if (
+      /^\d{4}-\d{2}-\d{2}$/.test(day) &&
+      typeof value === 'number' &&
+      Number.isFinite(value) &&
+      value >= 0
+    ) {
+      history[day] = value;
+    }
+  }
+  return { date, progress, history };
 }
 
 /**
@@ -127,7 +149,38 @@ export class ProgressMemoryStore {
   }
 
   /**
-   * Drop every entry whose date differs from `today`.
+   * Record `value` for `date` in the entry's history (and as today's
+   * progress when `date` is today, handled by the caller via
+   * {@link updateEntry} semantics here: date/progress always advance
+   * to the recorded day so backfilled days stay in history only).
+   * History is capped by {@link recordHistoryValue}.
+   */
+  async recordProgress(
+    memoryKey: string,
+    date: string,
+    value: number
+  ): Promise<void> {
+    await this.updateEntry(memoryKey, (current) => {
+      const history = recordHistoryValue(current?.history ?? {}, date, value);
+      // Backfills (past dates) touch history only: overwriting the
+      // entry date/progress would make today's saved value vanish.
+      if (date === todayISO()) {
+        return { date, progress: value, history };
+      }
+      return {
+        date: current?.date ?? date,
+        progress: current?.progress ?? value,
+        history,
+      };
+    });
+  }
+
+  /**
+   * Drop stale entries: legacy date-only entries from before today.
+   * Entries carrying recorded history are NEVER pruned for age alone
+   * (their history is the longitudinal record; per-bar history is
+   * capped at 366 days on write) — pruning them at startup would wipe
+   * every bar's history each morning.
    * Rebuilds the map instead of deleting keys dynamically.
    *
    * @returns the number of pruned entries
@@ -138,7 +191,9 @@ export class ProgressMemoryStore {
     let pruned = 0;
 
     for (const [key, entry] of Object.entries(data)) {
-      if (entry.date === today) {
+      const hasHistory =
+        entry.history !== undefined && Object.keys(entry.history).length > 0;
+      if (entry.date === today || hasHistory) {
         kept[key] = entry;
       } else {
         pruned += 1;

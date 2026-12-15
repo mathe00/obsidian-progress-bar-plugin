@@ -1,85 +1,364 @@
-# 📄 Obsidian Interactive Progress Bar Plugin
+<!-- README.md -->
+<p align="center">
+  <h1 align="center">📊 Interactive Progress Bar Plugin</h1>
+</p>
 
-👋 **Welcome to the Obsidian Interactive Progress Bar Plugin repository!**
+<p align="center">
+  <strong>Clickable progress bars inside Obsidian notes — click to advance, long-press to reset, keyboard accessible, saved per day.</strong>
+</p>
 
-This plugin allows you to add **interactive progress bars** to your Obsidian notes. With this plugin, you can easily track your goals, habits, or project progress directly within your markdown files. The progress bars are fully customizable and can be updated by simply clicking on them.
+<p align="center">
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/github/license/mathe00/obsidian-progress-bar-plugin?style=flat-square" /></a>
+  <a href="#compatibility"><img alt="Requires Obsidian 1.4.0 or newer" src="https://img.shields.io/badge/Obsidian-%3E%3D%201.4.0-blue?style=flat-square" /></a>
+  <a href="#compatibility"><img alt="Platforms: desktop and mobile" src="https://img.shields.io/badge/platforms-desktop%20%2B%20mobile-lightgrey.svg?style=flat-square" /></a>
+</p>
 
-## 🚀 Features Available
+> Add interactive progress bars to your Obsidian notes to track habits, water intake, reading goals, workouts, and project milestones — updated by clicking the bar, with per-day persistence and full keyboard support.
 
-- 📊 **Interactive progress bars**: Add customizable progress bars to your notes.
-- 🔄 **Progress persistence**: The progress is saved and remains across sessions.
-- 🖱️ **Click to progress**: Click on the bar to increment its progress.
-- 🔁 **Right-click to reset**: Reset the progress to 0 with a right-click.
-- 🎨 **Customization**: Customize the color, size, animation, and more.
+[![Progress bars rendered in an Obsidian note](assets/screenshots/progress-bars.png)](assets/screenshots/progress-bars.png)
 
-## 📝 Example Use Cases
+**Quick links:** [Installation](#installation) · [Quick Start](#quick-start) · [Usage](#usage) · [License](#license)
 
-Interactive progress bars can be a great visual tool to track daily habits, goals, or any repetitive tasks in your **Obsidian dashboards**. Here are a few ways you can use this plugin:
+---
 
-- **Track your daily water intake**: Like I do! I use this plugin to track how much water I drink each day. Each time I finish a glass, I click the bar, and it increments. It's a great visual reminder to stay hydrated. 💧
-  
-  _Here’s what it looks like in action:_  
-![image](https://github.com/user-attachments/assets/bb4cc07b-0359-4d2a-b698-636cb8a1672d)
+<a id="tldr"></a>
 
-With this source code :
+## 📌 TL;DR
+
+- Write an `` ```progress-bar `` code block (or run **Insert progress bar** from the command palette) and get a clickable bar.
+- **Click / tap** to advance by `increment`, **right-click / long-press / Home** to reset (with an **Undo** toast), arrow keys to adjust when focused.
+- Progress is remembered **per bar, per note, per local day** in `progressBarMemory.json` through the vault adapter — desktop and mobile alike.
+- No dependencies at runtime: settings and per-bar options only, in typed text fields validated before saving.
+
+---
+
+## 📑 Table of Contents
+
+- [TL;DR](#tldr)
+- [Description](#description)
+- [Key Features](#key-features)
+- [Examples](#examples)
+- [Screenshots](#screenshots)
+- [Installation](#installation)
+- [Quick Start](#quick-start)
+- [Usage](#usage)
+- [Architecture](#architecture)
+- [Compatibility](#compatibility)
+- [Known Limitations](#known-limitations)
+- [Contributing](#contributing)
+- [Acknowledgments](#acknowledgments)
+- [License](#license)
+
+---
+
+<a id="description"></a>
+
+## 📝 Description
+
+Track goals directly where you take notes: this plugin renders every `` ```progress-bar `` code block as an interactive bar you can click to log progress as it happens — a glass of water, a chapter finished, a workout set done. Each bar keeps its own value for today, resets at local midnight, and can be reset manually at any time with an undoable gesture. Bars are real slider widgets: they can be tabbed to, driven with arrow keys, and announced by screen readers, and they honour `prefers-reduced-motion`.
+
+---
+
+<a id="key-features"></a>
+
+## ✨ Key Features
+
+| Feature | Details |
+|---|---|
+| Click to progress | Anywhere on the track advances by the bar's `increment` (tap works too) |
+| Reset with safety net | Right-click, long-press, or Home resets to 0 — with an **Undo** toast, never silent data loss |
+| Keyboard & screen-reader ready | Slider semantics (`tabindex`, `aria-valuenow/min/max`, rendered `aria-label`), arrow keys, `aria-live` legend |
+| Per-day persistence | One entry per `<note>-<bar>` per local day, stored via the vault adapter (desktop + mobile) |
+| One-command insert | **Insert progress bar** from the command palette scaffolds a named, working block |
+| Legend templating | `{current_progress}`, `{total}`, and `{percent}` placeholders, renamed in Settings if you like |
+| Validated settings | Colors, durations, font sizes, and totals are checked before saving; invalid values are restored visibly, never persisted silently |
+| Loud errors, quiet success | Unknown or invalid options render an inline warning naming the problem instead of a dead bar |
+| Three animations | `instant`, `smooth`, or `wave` texture — all disabled under reduced-motion preferences |
+| Derived bars | `source: time` (day/week/month/year/custom), `source: tasks` (checkbox count in the note), or `source: property` (frontmatter value) — read-only projections |
+| History, streaks, backfill | Up to 366 recorded days per bar; heatmap/chart views, `{streak}` with grace days, click any history day to backfill it |
+| Pace tracking | `startDate`/`deadline` window draws an expected-progress marker and `{pace}` legend term |
+| Group blocks | ```` ```progress-bars ```` renders several titled bars in one container, optionally sorted |
+| Dark-theme pairs | `colorDark` / `backgroundColorDark` overrides follow your system theme |
+| Markdown export | **Export progress history** command writes a streak table for every bar into your vault |
+| Zero runtime dependencies | Single `main.js` + `styles.css`, built with esbuild, wave texture embedded |
+
+---
+
+<a id="examples"></a>
+
+## 💧 Examples
+
+The original motivation, still the best one: track today's water directly in a daily note. Each finished glass is one click.
 
 ```progress-bar
-name: BlueWater
+name: Water
 initialProgress: 0
 total: 3000
 color: #0055ff
-increment: 50
+increment: 250
 legend: Water drunk today {current_progress}ml/{total}ml
 ```
 
-- **Monitor your reading goals**: Keep track of how many chapters or pages you've read in a book or study material. 📚
-  
-- **Track workout progress**: Whether it's reps, sets, or workout days in a week, visualize your fitness progress with easy-to-update bars. 💪
+More fits: reading goals (`total: 300`, `increment: 1`, `{percent}%` in the legend), workout sets, meditation minutes, coding sprints, and project milestones tracked in project notes. Whatever resets daily — or whenever you long-press it — is a good candidate.
 
-- **Habit tracking**: Track habits like writing, coding, meditation, or any daily task. With one click, you can update your habit progress and reset it at the start of each day. 🧘‍♂️
+---
 
-- **Project milestones**: Track progress on your coding or personal projects. Set up milestones and watch your progress bar fill up as you hit each step! 🚀
+<a id="screenshots"></a>
 
-The flexibility of this plugin allows you to easily adjust the bar's settings to match your style, whether for personal dashboards or project notes.
+## 🖼️ Screenshots
 
-## 🛠️ Installation
+| In a note | Settings |
+|---|---|
+| ![Progress bars rendered in a note](assets/screenshots/progress-bars.png) | ![Plugin settings tab with inline documentation](assets/screenshots/settings.png) |
 
-To install and try out the **Obsidian Interactive Progress Bar Plugin**, follow these steps:
+---
 
-1. Download `main.js`, `styles.css` and `manifest.json` from the [latest release](https://github.com/mathe00/obsidian-progress-bar-plugin/releases).
-2. Create a new folder in your Obsidian vault under the path:  
-   `<your-vault>/.obsidian/plugins/interactive-progress-bar-plugin/`
-3. Place the downloaded files into this folder.
-4. Restart Obsidian.
-5. Go to **Settings** > **Community plugins** and enable the **Interactive Progress Bar Plugin**.
+<a id="installation"></a>
 
-That’s it! The plugin should now be active, and you can start using it to add progress bars to your notes.
+## 📥 Installation
 
-## 🧑‍💻 Development
+**Prerequisites:** [Obsidian](https://obsidian.md) 1.4.0 or newer.
 
-The plugin is written in TypeScript with a strict toolchain (ESLint + Prettier + Vitest) and bundled with esbuild.
+**Option A — from a release (manual install):**
 
-Prerequisites: [Bun](https://bun.sh).
+1. Download `main.js`, `styles.css`, and `manifest.json` from the [latest release](https://github.com/mathe00/obsidian-progress-bar-plugin/releases).
+2. Create the folder `<your-vault>/.obsidian/plugins/interactive-progress-bar-plugin/` in your vault.
+3. Place the three files in that folder.
+4. Restart Obsidian, then enable **Interactive Progress Bar Plugin** under **Settings → Community plugins**.
+
+**Option B — build from source:**
 
 ```bash
-bun install        # install dependencies
-bun run dev        # watch mode (rebuilds main.js and styles.css on change)
-bun run check      # typecheck + lint + format check + tests + production build
+git clone https://github.com/mathe00/obsidian-progress-bar-plugin.git
+cd obsidian-progress-bar-plugin
+bun install
+bun run build
 ```
 
-Individual steps: `bun run typecheck`, `bun run lint`, `bun run format`, `bun run test`.
+Then copy `main.js`, `styles.css`, and `manifest.json` into the folder from step 2 above and enable the plugin.
 
-> The compiled `main.js` is generated locally by the build and is not committed
-> to the repository - releases carry the distributable files.
+Plugin ID: `interactive-progress-bar-plugin` · desktop and mobile (`isDesktopOnly: false`).
 
-## 🛠️ Contributing
+---
 
-Let’s be honest, **I’m not a JavaScript expert** (nor TypeScript, for that matter 😅), but I’ve done my best to make this plugin functional. **I’m a Python developer**, so I understand what I’m doing to some extent, but JS and TS are different worlds for me. This plugin does what I need, so I don’t plan to take it much further. However, if you want to add features or improve the code, I’d be happy to see contributions!
+<a id="quick-start"></a>
 
-Oh, and **English isn’t my first language**, so I apologize if I misunderstand something or take a bit longer to respond to issues or pull requests 😅. Thanks for your patience!
+## ⚡ Quick Start
 
-Feel free to open issues or pull requests, and I’ll do my best to respond, though **GitHub is still somewhat new to me**.
+1. Open the command palette (`Ctrl/Cmd+P`) and run **Insert progress bar** — a named block appears at your cursor.
+2. Switch to Reading view and **click the bar**: the fill and legend advance by `increment`, and the value is saved for today.
+3. Made a mistake? **Right-click, long-press, or press Home** to reset — then hit **Undo** in the toast if it was an accident.
 
-## ⭐ Show Your Support
+Prefer typing? Paste this and adjust:
 
-I’m not really concerned about the number of stars, but if you find this project useful or interesting, consider giving it a star on GitHub to help me gauge the interest. If you’d rather not leave a star, that’s totally fine – feel free to open an issue, submit a pull request, or even drop a message of support in an issue instead! All kinds of feedback, advice, and contributions are always welcome and appreciated. 😊
+```progress-bar
+name: Water
+total: 3000
+increment: 250
+legend: {current_progress}/{total}ml ({percent}%)
+```
+
+---
+
+<a id="usage"></a>
+
+## 🧭 Usage
+
+### Bar options
+
+Every key is optional except when noted; missing values fall back to Settings defaults. Unknown keys and invalid values are reported inline under the bar (`Progress bar: unknown option "totla"; invalid total "0"`), never silently ignored.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `name` | *(semantic fallback, see below)* | Alphabetic/digit identifier scoping persistence to this bar in this note. **Strongly recommended.** |
+| `initialProgress` | `0` | Value shown when nothing was saved today |
+| `total` | Settings `total` | Value representing 100 % (must be > 0) |
+| `increment` | `10` | Amount added per click / arrow step (must be > 0) |
+| `color` | Settings bar color | Fill color (hex, named, or functional CSS color) |
+| `backgroundColor` | Settings track color | Track color behind the fill |
+| `width` | `100%` | CSS width of the widget |
+| `height` | `30px` | CSS height of the track |
+| `legend` | *(empty)* | Text under the bar; supports `{current_progress}`, `{total}`, `{percent}` (terms renamable in Settings) |
+| `animation` | Settings animation | `instant`, `smooth`, or `wave` |
+| `transitionDuration` | Settings duration | CSS duration, e.g. `0.5s` |
+| `legendFontSize` | Settings font size | CSS font size, e.g. `0.8em` |
+| `source` | `manual` | `manual`, `time`, `tasks`, or `property` — where the value comes from |
+| `timeRange` | `day` | For `source: time`: `day`, `week`, `month`, `year`, or `custom` with `start`/`end` |
+| `property` | *(required for property)* | Frontmatter key read by `source: property` |
+| `taskFilter` | *(all tasks)* | Substring filter for `source: tasks` lines (case-insensitive) |
+| `startDate` / `deadline` | *(empty)* | Pace window (`YYYY-MM-DD`); enables the marker and `{pace}` |
+| `graceDays` | Settings grace | Missed days tolerated inside a `{streak}` |
+| `historyView` | Settings view | `none`, `heatmap`, or `chart` under the bar |
+| `colorDark` / `backgroundColorDark` | *(same as light)* | Dark-theme color overrides |
+
+### Gestures and accessibility
+
+| Input | Effect |
+|---|---|
+| Click / tap the bar | `+increment`, clamped at `total` (a full bar never wraps to 0) |
+| Right-click, long-press (600 ms), or `Home` when focused | Reset to 0, with an **Undo** toast (15 s, button labelled per bar) |
+| `ArrowRight` / `ArrowUp` · `ArrowLeft` / `ArrowDown` | `±increment` |
+| `Enter` / `Space` when focused | `+increment` |
+| `End` when focused | Jump to `total` |
+| Click a history day (heatmap/chart) | Backfill modal for that date; saving updates history (and today's bar when the date is today) |
+
+The bar is a focusable slider: `Tab` reaches it, focus is visible, `aria-valuenow/min/max/valuetext` stay in sync, the accessible name is the rendered legend, and legend changes are announced (`aria-live`). All animation is dropped when your system requests reduced motion. Reset gestures honour the **Enable Reset on Right Click** setting (right-click, long-press, and Home together).
+
+<a id="daily-persistence"></a>
+
+### Daily persistence
+
+Values persist in `progressBarMemory.json` inside the plugin folder, keyed `<notePath>-<barName>` with the **local** calendar date. Yesterday's entry is ignored on a new day (the bar restarts at `initialProgress`) while its history is kept (up to 366 days per bar; legacy entries without history are pruned at startup only when stale). Persistence goes through Obsidian's vault adapter only — no raw filesystem access — so it works identically on mobile.
+
+> **Naming matters.** `name: Water` is the durable identity of a bar. Without it, the plugin derives a stable fallback key from `legend|total|increment`: recoloring or reformatting such a block keeps its progress, but editing its legend, total, or increment starts a fresh entry (and two identical unnamed blocks share one). Add a `name`.
+
+### Settings
+
+Defaults for every option above live in **Settings → Interactive Progress Bar Plugin**, which also embeds the full option documentation with copyable examples. Legend terms (`{current_progress}` / `{total}`) can be renamed there — existing notes keep using the names they were written with, so rename with care. Free-text fields (colors, durations, font sizes, totals) are validated before saving: an invalid value restores the previous valid one on blur and marks the field, instead of persisting something silently broken. Settings save immediately to `data.json`.
+
+---
+
+### Derived bars (time, tasks, property)
+
+Set `source` to project a value instead of storing one. Derived bars are read-only (`aria-readonly`, clicks explain themselves in the tooltip) and snapshot today's derived value into history on every render, so streaks stay truthful.
+
+```progress-bar
+name: DayProgress
+source: time
+timeRange: week
+total: 100
+legend: Week {current_progress}% · {percent}%
+```
+
+```progress-bar
+name: ShipTasks
+source: tasks
+taskFilter: Ship
+legend: Tasks {current_progress}/{total}
+```
+
+```progress-bar
+name: Mood
+source: property
+property: energy
+total: 10
+legend: Energy {current_progress}/{total}
+```
+
+### History, streaks, and backfill
+
+Every value change is recorded per local day (bar clicks, keyboard steps, resets, derived snapshots).today's value is the live one; past days stay in the record. `historyView: heatmap` draws twelve weeks of day cells, `chart` draws the last fourteen days as bars — both are keyboard-focusable buttons that open a backfill modal for that date. The legend terms `{streak}` (consecutive active days ending today or yesterday, tolerating `graceDays` misses) and `{percent}` work in any legend.
+
+### Pace
+
+With `startDate` and `deadline`, a marker on the track shows where progress should be today, and `{pace}` renders as `ahead by N%`, `behind by N%`, or `on pace`:
+
+```progress-bar
+name: Thesis
+total: 300
+startDate: 2026-01-01
+deadline: 2026-06-30
+legend: "{current_progress}/{total} pages · {pace}"
+```
+
+### Group blocks
+
+One container, several bars, optional sort by initial percent:
+
+````progress-bars
+title: Sprint 12
+sort: desc
+---
+name: Frontend
+total: 20
+initialProgress: 15
+legend: Frontend {current_progress}/{total}
+---
+name: Docs
+total: 10
+initialProgress: 2
+legend: Docs {current_progress}/{total}
+````
+
+### Export
+
+**Export progress history (Markdown)** (command palette) writes `Progress History Export.md` at your vault root: every bar with today's value, its current streak, and the last seven days. Read-only — like every command in this plugin, nothing deletes bars or history; writes are limited to inserting bars and recording values.
+
+<a id="architecture"></a>
+
+## 🏗️ Architecture
+
+Pure logic (`src/types.ts`, `src/utils.ts`) stays free of Obsidian/DOM imports and is unit-tested without mocks; rendering, persistence, and settings sit behind thin adapters.
+
+```text
+src/
+├── main.ts          # Entry: settings load, code-block processor, insert command
+├── types.ts         # Domain types, defaults, settings normalization
+├── utils.ts         # Pure helpers: source parser, legend templating, clamping
+├── memory.ts        # progressBarMemory.json via the vault adapter
+├── progress-bar.ts  # Slider rendering + pointer/keyboard/touch interactions
+├── settings.ts      # Settings tab with validated inputs + inline docs
+├── insert-modal.ts  # Guided insert form (preview + bounded write)
+├── styles/wave.css  # Wave keyframes, focus ring, warning style
+└── testing/         # Obsidian runtime stub for Vitest
+```
+
+Generated files (`main.js`, `styles.css`) are build outputs — edit `src/**` and rebuild.
+
+---
+
+<a id="compatibility"></a>
+
+## 🔧 Compatibility
+
+| | |
+|---|---|
+| Obsidian | ≥ 1.4.0 (`minAppVersion` in `manifest.json`) |
+| Platforms | Desktop and mobile (vault-adapter persistence, no `fs`) |
+| Themes | Any — bars use your per-bar/Settings colors; pick contrast you can read |
+
+---
+
+<a id="known-limitations"></a>
+
+## ⚠️ Known Limitations
+
+- **Derived bars are read-only projections.** `source: time/tasks/property` bars compute their value live and ignore clicks and resets; edit the source (note checkboxes, frontmatter, or the date) to change them. Manual bars are the writable ones.
+- **Unnamed bars** re-key when their legend/total/increment changes (see [Daily persistence](#daily-persistence)). Name your bars.
+- **Legacy parser splits on commas**, so functional colors like `rgb(1, 2, 3)` cannot be written inside a block — use hex or named colors there.
+- **Custom colors are your responsibility**: Settings validate CSS syntax, not contrast against your theme.
+
+---
+
+## 🤝 Contributing
+
+Bun is the toolchain. The usual loop:
+
+```bash
+bun install
+bun run dev   # watch: rebuild main.js + styles.css on change
+bun run check # typecheck + lint + format check + tests + build — must exit 0
+```
+
+Targeted checks while iterating: `bun run typecheck`, `bun run lint`, `bun run test`, `bun run build`. The codebase is strict TypeScript (`strictTypeChecked` ESLint, Prettier, exact optional properties): fix the code, don't weaken the flags. Issues and pull requests are welcome — and if you just want to say the water tracker works, that is welcome too.
+
+---
+
+<a id="acknowledgments"></a>
+
+## 🙏 Acknowledgments
+
+- The original single-file plugin by [mathe00](https://github.com/mathe00/obsidian-progress-bar-plugin) and its contributors, whose idea — click a bar in your note to log a glass of water — this rewrite keeps intact.
+- The Obsidian team for the plugin API, the vault adapter model, and `registerDomEvent` done right.
+
+---
+
+<a id="license"></a>
+
+## 📄 License
+
+MIT — see [LICENSE](LICENSE). Use it in your vault, fork it, ship it; attribution appreciated, not required.
+
+---
+
+Made with ❤️ and ☕ — happy tracking!
