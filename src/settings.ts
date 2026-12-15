@@ -113,6 +113,7 @@ export class ProgressBarSettingTab extends PluginSettingTab {
     this.addResetToggleSetting();
     this.addHistoryViewSetting();
     this.addGraceDaysSetting();
+    this.addVacationRangesSetting();
 
     containerEl.createEl('hr');
     this.renderDocumentation();
@@ -400,6 +401,42 @@ export class ProgressBarSettingTab extends PluginSettingTab {
               return;
             }
             this.plugin.settings.graceDays = parsed;
+            void this.persist();
+          });
+      });
+  }
+
+  private addVacationRangesSetting(): void {
+    const isVacationRanges = (value: string): boolean => {
+      const v = value.trim();
+      if (v === '') {
+        return true;
+      }
+      return v
+        .split(',')
+        .every((part) =>
+          /^\s*\d{4}-\d{2}-\d{2}\s*:\s*\d{4}-\d{2}-\d{2}\s*$/.test(part)
+        );
+    };
+    new Setting(this.containerEl)
+      .setName('Vacation Periods')
+      .setDesc(
+        'Global streak-neutral windows, e.g. 2026-12-24:2027-01-02,2026-08-01:2026-08-14 (YYYY-MM-DD:YYYY-MM-DD).'
+      )
+      .addText((text) => {
+        this.attachBlurValidation(
+          text.inputEl,
+          isVacationRanges,
+          () => this.plugin.settings.vacationRanges
+        );
+        return text
+          .setPlaceholder('2026-12-24:2027-01-02')
+          .setValue(this.plugin.settings.vacationRanges)
+          .onChange((value) => {
+            if (!isVacationRanges(value)) {
+              return;
+            }
+            this.plugin.settings.vacationRanges = value;
             void this.persist();
           });
       });

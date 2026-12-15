@@ -36,6 +36,31 @@ function readMemory() {
   }
 }
 
+/**
+ * Strict read for write paths: distinguishes a missing file ({} is
+ * legitimate) from an unreadable/corrupt one (null) — the plugin's
+ * loadForWrite contract, mirrored so a transient failure can never
+ * become a whole-file wipe from this writer either.
+ */
+function readMemoryStrict() {
+  if (!existsSync(memoryPath)) return { ok: true, data: {}, raw: undefined };
+  try {
+    const raw = readFileSync(memoryPath, 'utf8');
+    return { ok: true, data: JSON.parse(raw), raw };
+  } catch (error) {
+    return { ok: false, error: String(error?.message ?? error) };
+  }
+}
+
+function sanitizeName(name) {
+  return String(name).replace(/[^a-zA-Z0-9_-]/g, '');
+}
+
+function legacyBarName(key) {
+  const idx = key.lastIndexOf('.md-');
+  return idx >= 0 ? key.slice(idx + 4) : key;
+}
+
 function writeMemory(data) {
   writeFileSync(memoryPath, JSON.stringify(data, null, 2));
 }
@@ -120,7 +145,13 @@ const tools = [
 ];
 
 function callTool(name, args) {
-  const data = readMemory();
+  const strict = readMemoryStrict();
+  if (!strict.ok) {
+    return textResult(
+      `ERROR: memory file unreadable (${strict.error}) — refusing to report or overwrite from an empty snapshot`
+    );
+  }
+  const data = strict.data;
   const today = todayISO();
   if (name === 'list_bars') {
     const lines = Object.keys(data)
@@ -158,9 +189,14 @@ function callTool(name, args) {
   if (name === 'log_progress') {
     const barName = String(args?.name ?? '').trim();
     if (barName === '') return textResult('ERROR: name is required');
-    const matches = Object.keys(data).filter((k) =>
-      k.toLowerCase().endsWith(`-${barName.toLowerCase()}`)
-    );
+    // Exact bar-name resolution (never suffix guessing): stored name
+    // snapshot first, else legacy key parsed at the ".md-" boundary.
+    const wanted = sanitizeName(barName).toLowerCase();
+    const matches = Object.keys(data).filter((k) => {
+      const e = data[k];
+      const resolved = e?.name ?? legacyBarName(k);
+      return sanitizeName(resolved).toLowerCase() === wanted;
+    });
     if (matches.length !== 1) {
       return textResult(
         matches.length === 0
@@ -173,17 +209,33 @@ function callTool(name, args) {
     // snapshot: narrows the cross-process lost-update window to the
     // read→write gap (the plugin re-reads inside its own queue, so
     // sequential use never loses updates; concurrent use is
-    // documented as caller responsibility in the README).
-    const fresh = readMemory();
-    const entry = fresh[key] ?? data[key] ?? { date: today, progress: 0, history: {} };
+    // documented as caller responsibility in the README). A failed
+    // fresh re-read refuses the write outright — never fall back to
+    // the stale snapshot, which would persist a one-entry map.
+    const freshStrict = readMemoryStrict();
+    if (!freshStrict.ok) {
+      return textResult(
+        `ERROR: memory file became unreadable (${freshStrict.error}) — write refused, file untouched`
+      );
+    }
+    const fresh = freshStrict.data;
+    const entry = fresh[key];
+    if (entry === undefined) {
+      return textResult(`ERROR: bar "${barName}" vanished between reads — write refused`);
+    }
     if (entry.sourceMode !== undefined && entry.sourceMode !== 'manual') {
       return textResult(
         `ERROR: "${barName}" is a derived (read-only) bar — log against its source instead`
       );
     }
     const dateKey = dateKeyFor(entry);
+    const histVal = entry.history?.[dateKey];
     const current =
-      entry.history?.[dateKey] ?? (entry.date === dateKey ? entry.progress : 0);
+      histVal !== undefined && histVal >= 0
+        ? histVal
+        : entry.date === dateKey
+          ? entry.progress
+          : 0;
     const invert = entry.invert ?? false;
     const total = entry.total;
     let next;
@@ -197,10 +249,33 @@ function callTool(name, args) {
     }
     if (total !== undefined) next = Math.min(total, next);
     entry.history = { ...(entry.history ?? {}), [dateKey]: next };
+    // Cap history at 366 days, mirroring the plugin store.
+    const histKeys = Object.keys(entry.history).sort();
+    if (histKeys.length > 366) {
+      entry.history = Object.fromEntries(
+        histKeys.slice(histKeys.length - 366).map((k) => [k, entry.history[k]])
+      );
+    }
     entry.date = dateKey;
     entry.progress = next;
+    if (entry.name === undefined) entry.name = legacyBarName(key);
     fresh[key] = entry;
     writeMemory(fresh);
+    // Write-verify: re-read and confirm our value landed; on mismatch
+    // restore the pre-write bytes and report the failure honestly.
+    const verify = readMemoryStrict();
+    if (
+      !verify.ok ||
+      verify.data?.[key]?.history?.[dateKey] !== next ||
+      verify.data?.[key]?.progress !== next
+    ) {
+      if (freshStrict.raw !== undefined) {
+        writeFileSync(memoryPath, freshStrict.raw);
+      }
+      return textResult(
+        'ERROR: write verification failed — previous file content restored'
+      );
+    }
     return textResult(`Logged ${next} for ${barName} (${key})`);
   }
   return textResult(`ERROR: unknown tool ${name}`);
@@ -226,6 +301,17 @@ function handle(message) {
     case 'tools/call': {
       const name = params?.name;
       const args = params?.arguments ?? {};
+      // Optional shared-secret gate: when PB_MCP_TOKEN is set on the
+      // server, callers must pass the same token as `_token`.
+      const expectedToken = process.env.PB_MCP_TOKEN;
+      if (
+        expectedToken !== undefined &&
+        expectedToken !== '' &&
+        args?._token !== expectedToken &&
+        params?._token !== expectedToken
+      ) {
+        return reply(textResult('ERROR: unauthorized — PB_MCP_TOKEN mismatch'));
+      }
       try {
         return reply(callTool(name, args));
       } catch (error) {

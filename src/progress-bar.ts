@@ -27,6 +27,7 @@ import {
   nextProgressAfterClick,
   paceFraction,
   paceLabel,
+  parseVacationRanges,
   parseValueMap,
   percentOf,
   projectedEtaDate,
@@ -182,6 +183,7 @@ export class ProgressBar extends MarkdownRenderChild {
   private trackEl: HTMLElement | null = null;
   private legendEl: HTMLElement | null = null;
   private historyEl: HTMLElement | null = null;
+  private warningEl: HTMLElement | null = null;
   private gearEl: HTMLElement | null = null;
   /** Drag-scrub state: pointer x at press, whether the drag passed threshold. */
   private dragStartX: number | null = null;
@@ -335,6 +337,12 @@ export class ProgressBar extends MarkdownRenderChild {
   override onunload(): void {
     ProgressBar.registry.get(this.notePath)?.delete(this.instanceId);
     ProgressBar.instances.delete(this);
+    if (this.pressTimer !== null) {
+      clearTimeout(this.pressTimer);
+      this.pressTimer = null;
+    }
+    this.dragging = false;
+    this.dragStartX = null;
     // Flush a debounced drag persist so the last scrubbed value lands.
     if (this.persistTimer !== null) {
       clearTimeout(this.persistTimer);
@@ -351,10 +359,12 @@ export class ProgressBar extends MarkdownRenderChild {
     if (!this.isDerived) {
       return;
     }
+    this.runtimeWarnings = [];
     const value = await this.loadDerivedProgress();
     this.progress = clampToTotal(value, this.effectiveTotal);
     this.updateRegistry();
     this.applyFill();
+    this.renderWarnings();
     this.renderHistory();
   }
 
@@ -415,7 +425,7 @@ export class ProgressBar extends MarkdownRenderChild {
           options.doneChars
         );
         if (counts.total === 0) {
-          this.runtimeWarnings.push(
+          this.pushRuntimeWarning(
             `no tasks found${options.taskFilter !== '' ? ` matching "${options.taskFilter}"` : ''} in ${this.sourceNotePath}`
           );
         }
@@ -443,7 +453,7 @@ export class ProgressBar extends MarkdownRenderChild {
         if (Number.isFinite(numeric)) {
           derived = numeric;
         } else {
-          this.runtimeWarnings.push(
+          this.pushRuntimeWarning(
             `property "${options.propertyName}" is missing or not numeric`
           );
         }
@@ -455,18 +465,16 @@ export class ProgressBar extends MarkdownRenderChild {
     const clamped = clampToTotal(derived, this.effectiveTotal);
     // Snapshot today's derived value so streaks/history stay truthful
     // across renders without any user interaction.
-    void this.host.memory.recordProgress(
-      this.memoryKey,
-      this.persistDate,
-      clamped,
-      {
+    void this.host.memory
+      .recordProgress(this.memoryKey, this.persistDate, clamped, {
         graceDays: options.graceDays,
         total: this.effectiveTotal,
         cadence: options.cadence,
         invert: options.invert,
         sourceMode: options.sourceMode,
-      }
-    );
+        name: options.name,
+      })
+      .catch(() => undefined);
     this.history = recordHistoryValue(this.history, this.persistDate, clamped);
     return clamped;
   }
@@ -600,25 +608,41 @@ export class ProgressBar extends MarkdownRenderChild {
       containerEl.appendChild(this.legendEl);
     }
 
-    // Surface malformed source inline instead of silently rendering a
-    // wrong bar (UX audit STATE-ERROR-COPY): e.g. a `totla:` typo.
-    const allWarnings = [...this.options.warnings, ...this.runtimeWarnings];
-    if (allWarnings.length > 0) {
-      // Issue-card list (blueprint): one row per problem, each with
-      // its correction hint baked into the message by the resolver.
-      const warningEl = document.createElement('div');
-      warningEl.className = 'progress-bar-warning';
-      warningEl.style.fontSize = '0.85em';
-      for (const warning of allWarnings) {
-        const row = document.createElement('div');
-        row.textContent = `Progress bar: ${warning}`;
-        warningEl.appendChild(row);
-      }
-      containerEl.appendChild(warningEl);
-    }
+    this.renderWarnings();
 
     this.renderHistory();
     this.applyFill();
+  }
+
+  /** De-duplicated runtime warning (refreshes must not grow the list). */
+  private pushRuntimeWarning(message: string): void {
+    if (!this.runtimeWarnings.includes(message)) {
+      this.runtimeWarnings.push(message);
+    }
+  }
+
+  /**
+   * (Re)build the issue-card warnings from parse + runtime warnings,
+   * inserted before the history view. Called at render and after
+   * every derived refresh so fixed sources clear their warning.
+   */
+  private renderWarnings(): void {
+    this.warningEl?.remove();
+    this.warningEl = null;
+    const allWarnings = [...this.options.warnings, ...this.runtimeWarnings];
+    if (allWarnings.length === 0) {
+      return;
+    }
+    const warningEl = document.createElement('div');
+    warningEl.className = 'progress-bar-warning';
+    warningEl.style.fontSize = '0.85em';
+    for (const warning of allWarnings) {
+      const row = document.createElement('div');
+      row.textContent = `Progress bar: ${warning}`;
+      warningEl.appendChild(row);
+    }
+    this.warningEl = warningEl;
+    this.containerEl.insertBefore(warningEl, this.historyEl);
   }
 
   /** Local ISO date `days` before today (negative = future). */
@@ -752,6 +776,7 @@ export class ProgressBar extends MarkdownRenderChild {
         cadence: this.options.cadence,
         invert: this.options.invert,
         sourceMode: this.options.sourceMode,
+        name: this.options.name,
       })
       .then(() => {
         this.history = recordHistoryValue(this.history, dateKey, recorded);
@@ -761,7 +786,8 @@ export class ProgressBar extends MarkdownRenderChild {
           this.renderHistory();
           this.updateLegend();
         }
-      });
+      })
+      .catch(() => undefined); // store already logged the failure
   }
 
   /** Open the gear adjust modal (steppers, exact value, backfill, reset). */
@@ -889,7 +915,8 @@ export class ProgressBar extends MarkdownRenderChild {
       this.options.graceDays,
       this.options.cadence === 'weekly' ? 7 : 1,
       this.options.invert,
-      this.effectiveTotal
+      this.effectiveTotal,
+      parseVacationRanges(this.host.settings.vacationRanges)
     );
     const expected = paceFraction(
       this.options.startDate,
@@ -1249,6 +1276,7 @@ export class ProgressBar extends MarkdownRenderChild {
         cadence: this.options.cadence,
         invert: this.options.invert,
         sourceMode: this.options.sourceMode,
+        name: this.options.name,
       })
       .then(() => {
         this.host.onProgressRecorded?.();

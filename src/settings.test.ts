@@ -67,7 +67,7 @@ describe('ProgressBarSettingTab', () => {
 
   it('renders every setting row plus inline documentation', () => {
     const { containerEl } = renderTab();
-    expect(containerEl.querySelectorAll('.setting-item')).toHaveLength(11);
+    expect(containerEl.querySelectorAll('.setting-item')).toHaveLength(12);
     expect(containerEl.textContent).toContain('Documentation');
     expect(containerEl.textContent).toContain('name: Progress');
   });
@@ -128,6 +128,18 @@ describe('ProgressBarSettingTab', () => {
     blur(input);
     expect(input.value).toBe('3');
     expect(plugin.settings.graceDays).toBe(3);
+  });
+
+  it('validates vacation ranges and restores invalid text on blur', () => {
+    const { plugin, item, inputOf } = renderTab();
+    const input = inputOf(item('Vacation Periods'));
+    type(input, '2026-12-24:2027-01-02');
+    expect(plugin.settings.vacationRanges).toBe('2026-12-24:2027-01-02');
+    type(input, 'soon-ish');
+    expect(plugin.settings.vacationRanges).toBe('2026-12-24:2027-01-02');
+    blur(input);
+    expect(input.value).toBe('2026-12-24:2027-01-02');
+    expect(input.getAttribute('aria-invalid')).toBe('true');
   });
 
   it('applies dropdown and toggle changes', () => {

@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import {
   applyLegendTemplate,
   buildBarBlock,
+  buildPdf,
   clampToTotal,
   countTasks,
   dailyNeeded,
@@ -18,6 +19,7 @@ import {
   parseIntSafe,
   parseSentenceLog,
   parseValueMap,
+  parseVacationRanges,
   percentOf,
   projectedEtaDate,
   recordHistoryValue,
@@ -522,6 +524,51 @@ describe('parseBarGroup and buildBarBlock', () => {
       done: 1,
       total: 2,
     });
+  });
+
+  it('builds a structurally valid minimal PDF', () => {
+    const pdf = buildPdf(['Progress History Export', 'Water | today 350']);
+    expect(pdf.startsWith('%PDF-1.4')).toBe(true);
+    expect(pdf.trimEnd().endsWith('%%EOF')).toBe(true);
+    expect(pdf).toContain('Water | today 350');
+    expect(pdf).toContain('/Type /Catalog');
+    expect(pdf).toContain('xref');
+    // Escaping: parentheses and non-ASCII cannot break the stream.
+    const tricky = buildPdf(['a (b) \\ café']);
+    expect(tricky).toContain('a \\(b\\) \\\\ caf?');
+  });
+
+  it('parses vacation ranges and treats them as streak-neutral', () => {
+    const ranges = parseVacationRanges(
+      '2026-01-10:2026-01-12, bogus, 2026-02-01:2026-02-02'
+    );
+    expect(ranges).toEqual([
+      { start: '2026-01-10', end: '2026-01-12' },
+      { start: '2026-02-01', end: '2026-02-02' },
+    ]);
+    const history = { '2026-01-09': 1, '2026-01-13': 1 };
+    // Without vacations the gap breaks the streak at 1 (today only);
+    // with the vacation window covering the gap it counts both days.
+    expect(streakWithGrace(history, '2026-01-13', 0)).toBe(1);
+    expect(
+      streakWithGrace(history, '2026-01-13', 0, 1, false, undefined, ranges)
+    ).toBe(2);
+  });
+
+  it('anchors weekly trend windows on Mondays', () => {
+    const history: Record<string, number> = {};
+    for (let w = 13; w >= 0; w--) {
+      const d = new Date(2026, 0, 12);
+      d.setDate(d.getDate() - w * 7);
+      history[todayISO(d)] = 50 - w;
+    }
+    // Anchored Tuesday with daily stepping mostly misses Monday keys
+    // (small residual delta); anchored Monday with weekly stepping
+    // reads the true weekly trend.
+    const dailyAnchored = trendDelta(history, '2026-01-13', 7, 100, 1);
+    const weeklyAnchored = trendDelta(history, '2026-01-12', 7, 100, 7);
+    expect(weeklyAnchored).toBeGreaterThan(0);
+    expect(dailyAnchored).toBeLessThan(weeklyAnchored);
   });
 
   it('builds a complete fenced block with optional lines', () => {

@@ -100,6 +100,10 @@ export function toMemoryEntry(value: unknown): MemoryEntry | undefined {
   ) {
     entry.sourceMode = sourceMode;
   }
+  const name = fields.get('name');
+  if (typeof name === 'string' && name !== '') {
+    entry.name = name;
+  }
   return entry;
 }
 
@@ -285,6 +289,74 @@ export class ProgressMemoryStore {
    * to the recorded day so backfilled days stay in history only).
    * History is capped by {@link recordHistoryValue}.
    */
+  /**
+   * Compute-then-record inside the write queue: the callback sees
+   * the freshest entry (never a stale snapshot taken before a
+   * vault scan), and returning null refuses the write entirely.
+   * The result is clamped to [0, meta.total] when a total is given.
+   */
+  async computeAndRecord(
+    memoryKey: string,
+    date: string,
+    compute: (current: MemoryEntry | undefined) => number | null,
+    meta?: {
+      graceDays?: number;
+      total?: number;
+      cadence?: 'daily' | 'weekly';
+      invert?: boolean;
+      sourceMode?: 'manual' | 'time' | 'tasks' | 'property';
+      name?: string;
+    }
+  ): Promise<{ status: 'recorded'; value: number } | { status: 'refused' }> {
+    return this.enqueue(async () => {
+      const data = await this.loadForWrite();
+      if (data === null) {
+        throw new Error(
+          `${MEMORY_FILE_NAME} could not be read; write aborted to preserve existing data`
+        );
+      }
+      const current = data[memoryKey];
+      const computed = compute(current);
+      if (computed === null) {
+        return { status: 'refused' } as const;
+      }
+      const clamped =
+        meta?.total !== undefined
+          ? Math.min(meta.total, Math.max(0, computed))
+          : Math.max(0, computed);
+      const history = recordHistoryValue(current?.history ?? {}, date, clamped);
+      const currentKey =
+        (meta?.cadence ?? current?.cadence) === 'weekly'
+          ? weekKeyOf(todayISO())
+          : todayISO();
+      const entry: MemoryEntry =
+        date === currentKey
+          ? { date, progress: clamped, history }
+          : {
+              date: current?.date ?? date,
+              progress: current?.progress ?? clamped,
+              history,
+            };
+      const graceDays = meta?.graceDays ?? current?.graceDays;
+      if (graceDays !== undefined) entry.graceDays = graceDays;
+      const total = meta?.total ?? current?.total;
+      if (total !== undefined) entry.total = total;
+      const cadence = meta?.cadence ?? current?.cadence;
+      if (cadence !== undefined) entry.cadence = cadence;
+      const invert = meta?.invert ?? current?.invert;
+      if (invert !== undefined) entry.invert = invert;
+      const sourceMode = meta?.sourceMode ?? current?.sourceMode;
+      if (sourceMode !== undefined) entry.sourceMode = sourceMode;
+      const entryName = meta?.name ?? current?.name;
+      if (entryName !== undefined) entry.name = entryName;
+      data[memoryKey] = entry;
+      if (!(await this.save(data))) {
+        throw new Error(`${MEMORY_FILE_NAME} write failed verification`);
+      }
+      return { status: 'recorded', value: clamped } as const;
+    });
+  }
+
   async recordProgress(
     memoryKey: string,
     date: string,
@@ -295,6 +367,7 @@ export class ProgressMemoryStore {
       cadence?: 'daily' | 'weekly';
       invert?: boolean;
       sourceMode?: 'manual' | 'time' | 'tasks' | 'property';
+      name?: string;
     }
   ): Promise<void> {
     await this.updateEntry(memoryKey, (current) => {
@@ -308,12 +381,15 @@ export class ProgressMemoryStore {
         (meta?.cadence ?? current?.cadence) === 'weekly'
           ? weekKeyOf(todayISO())
           : todayISO();
+      // Paused (-1) is a history sentinel, never a live progress:
+      // it must not overwrite entry.date/progress (session vs reload
+      // divergence, dialectic R3 S4).
       const entry: MemoryEntry =
-        date === currentKey
+        date === currentKey && value !== -1
           ? { date, progress: value, history }
           : {
               date: current?.date ?? date,
-              progress: current?.progress ?? value,
+              progress: current?.progress ?? (value === -1 ? 0 : value),
               history,
             };
       const graceDays = meta?.graceDays ?? current?.graceDays;
@@ -335,6 +411,10 @@ export class ProgressMemoryStore {
       const sourceMode = meta?.sourceMode ?? current?.sourceMode;
       if (sourceMode !== undefined) {
         entry.sourceMode = sourceMode;
+      }
+      const entryName = meta?.name ?? current?.name;
+      if (entryName !== undefined) {
+        entry.name = entryName;
       }
       return entry;
     });

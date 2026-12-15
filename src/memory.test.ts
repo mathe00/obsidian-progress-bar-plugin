@@ -220,6 +220,25 @@ describe('ProgressMemoryStore', () => {
     expect(Object.keys(saved)).toEqual(['withHistory']);
   });
 
+  it('paused (-1) records history only and never becomes live progress', async () => {
+    const adapter = createFakeAdapter(
+      JSON.stringify({
+        'note.md-Water': {
+          date: '2026-08-26',
+          progress: 50,
+          history: { '2026-08-26': 50 },
+        },
+      })
+    );
+    const store = new ProgressMemoryStore(adapter, 'plugin-dir');
+    await store.recordProgress('note.md-Water', '2026-08-26', -1);
+    const saved = await readSaved(adapter);
+    expect(saved['note.md-Water']?.['progress']).toBe(50);
+    expect(saved['note.md-Water']?.['history']).toEqual({
+      '2026-08-26': -1,
+    });
+  });
+
   it('serializes concurrent updates so no entry is lost (dialectic race)', async () => {
     // Delayed adapter widens the load→save window: without the
     // store's write queue these interleavings drop entries.

@@ -14,7 +14,7 @@ import {
   type CliData,
 } from 'obsidian';
 import { ProgressBar, type ProgressBarHost } from './progress-bar';
-import { ProgressMemoryStore } from './memory';
+import { ProgressMemoryStore, memoryFilePath } from './memory';
 import { ProgressBarSettingTab } from './settings';
 import { InsertBarModal } from './insert-modal';
 import { SentenceLogModal } from './sentence-modal';
@@ -22,8 +22,10 @@ import { ProgressBasesView } from './bases-view';
 import { normalizePluginSettings } from './types';
 import {
   buildBarBlock,
+  buildPdf,
   parseBarGroup,
   parseSentenceLog,
+  parseVacationRanges,
   resolveBarOptions,
   sanitizeBarName,
   streakWithGrace,
@@ -138,6 +140,14 @@ export default class ProgressBarsPlugin
       name: 'Export progress history (Markdown)',
       callback: () => {
         void this.exportProgressHistory();
+      },
+    });
+
+    this.addCommand({
+      id: 'restore-progress-backup',
+      name: 'Restore progress memory backup',
+      callback: () => {
+        void this.restoreMemoryBackup();
       },
     });
 
@@ -315,7 +325,9 @@ export default class ProgressBarsPlugin
           continue;
         }
         const key = entry.cadence === 'weekly' ? weekKey : today;
-        const value = entry.history?.[key];
+        const value =
+          entry.history?.[key] ??
+          (entry.date === key ? entry.progress : undefined);
         if (value === undefined || value < 0) {
           continue;
         }
@@ -346,9 +358,17 @@ export default class ProgressBarsPlugin
     }
     const wanted = sanitizeBarName(parsed.name).toLowerCase();
     const data = await this.memory.load();
-    const matches = Object.keys(data).filter((key) =>
-      key.toLowerCase().endsWith(`-${wanted}`)
-    );
+    // Exact bar-name resolution (dialectic R3 A2): stored name snapshot
+    // first, else the legacy key parsed at the ".md-" boundary —
+    // never suffix guessing ("Water" must not land on "Morning-Water").
+    const legacyBarName = (key: string): string => {
+      const idx = key.lastIndexOf('.md-');
+      return idx >= 0 ? key.slice(idx + 4) : key;
+    };
+    const matches = Object.keys(data).filter((key) => {
+      const barName = data[key]?.name ?? legacyBarName(key);
+      return sanitizeBarName(barName).toLowerCase() === wanted;
+    });
     // Resolve the bar's static options: from its memory snapshot when
     // present, else by scanning vault notes for a matching block —
     // a never-clicked manual bar must still be loggable (G5).
@@ -367,6 +387,7 @@ export default class ProgressBarsPlugin
     } else {
       const found: {
         path: string;
+        barName: string;
         total: number;
         cadence: 'daily' | 'weekly';
         invert: boolean;
@@ -388,6 +409,7 @@ export default class ProgressBarsPlugin
           if (resolved.name.toLowerCase() === wanted) {
             found.push({
               path: file.path,
+              barName: resolved.name,
               total: resolved.total,
               cadence: resolved.cadence,
               invert: resolved.invert,
@@ -408,7 +430,10 @@ export default class ProgressBarsPlugin
         return;
       }
       const hit = found[0] as (typeof found)[0];
-      key = `${hit.path}-${wanted}`;
+      // Exact-case key: the rendered bar reads `${path}-${options.name}`
+      // with case preserved — a lowercased key would be a phantom entry
+      // the bar never reads (dialectic R3 A1).
+      key = `${hit.path}-${hit.barName}`;
       vaultTotal = hit.total;
       vaultInitial = hit.initial;
       entry = {
@@ -419,45 +444,114 @@ export default class ProgressBarsPlugin
         cadence: hit.cadence,
         invert: hit.invert,
         sourceMode: hit.sourceMode as 'manual',
+        name: hit.barName,
       };
-    }
-    if (entry?.sourceMode !== undefined && entry.sourceMode !== 'manual') {
-      new Notice(
-        `"${parsed.name}" is a derived (read-only) bar — log against its source instead`
-      );
-      return;
     }
     const today = todayISO();
     const dateKey = entry?.cadence === 'weekly' ? weekKeyOf(today) : today;
-    const current =
-      entry?.history?.[dateKey] ??
-      (entry?.date === dateKey ? entry.progress : vaultInitial);
-    const total = entry?.total ?? vaultTotal ?? this.settings.total;
-    const invert = entry?.invert ?? false;
-    const rawNext =
-      parsed.kind === 'add'
-        ? current + (invert ? -parsed.amount : parsed.amount)
-        : parsed.kind === 'set'
-          ? parsed.amount
-          : invert
-            ? 0
-            : total;
-    const next = Math.min(total, Math.max(0, rawNext));
+    // Compute inside the store queue from the freshest entry: a click
+    // landing during the vault scan above must not be overwritten by
+    // a sum computed from a stale snapshot (dialectic R3 S4).
+    let recordedValue = 0;
     try {
-      await this.memory.recordProgress(key, dateKey, next, {
-        graceDays: entry?.graceDays ?? this.settings.graceDays,
-        total,
-        cadence: entry?.cadence ?? 'daily',
-        invert,
-        sourceMode: 'manual',
-      });
+      const result = await this.memory.computeAndRecord(
+        key,
+        dateKey,
+        (fresh) => {
+          if (
+            fresh?.sourceMode !== undefined &&
+            fresh.sourceMode !== 'manual'
+          ) {
+            return null; // derived (read-only) — refused below
+          }
+          const freshHistory = fresh?.history?.[dateKey];
+          const current =
+            freshHistory !== undefined && freshHistory >= 0
+              ? freshHistory
+              : fresh?.date === dateKey
+                ? fresh.progress
+                : vaultInitial;
+          const total = fresh?.total ?? vaultTotal ?? this.settings.total;
+          const invert = fresh?.invert ?? entry?.invert ?? false;
+          return parsed.kind === 'add'
+            ? current + (invert ? -parsed.amount : parsed.amount)
+            : parsed.kind === 'set'
+              ? parsed.amount
+              : invert
+                ? 0
+                : total;
+        },
+        {
+          graceDays: entry?.graceDays ?? this.settings.graceDays,
+          total: entry?.total ?? vaultTotal ?? this.settings.total,
+          cadence: entry?.cadence ?? 'daily',
+          invert: entry?.invert ?? false,
+          sourceMode: 'manual',
+          name: entry?.name ?? legacyBarName(key),
+        }
+      );
+      if (result.status === 'refused') {
+        new Notice(
+          `"${parsed.name}" is a derived (read-only) bar — log against its source instead`
+        );
+        return;
+      }
+      recordedValue = result.value;
     } catch (error) {
       console.error('[progress-bar-plugin] Sentence log failed:', error);
       new Notice('Could not save — progress was not logged (see console)');
       return;
     }
-    new Notice(`Logged ${next} for ${parsed.name}`);
+    new Notice(`Logged ${recordedValue} for ${parsed.name}`);
     void this.updateStatusBar();
+  }
+
+  /**
+   * Restore the most recent automatic backup over the memory file.
+   * Explicit user action behind a Notice button; backups rotate on
+   * every verified save (see ProgressMemoryStore.save).
+   */
+  private async restoreMemoryBackup(): Promise<void> {
+    const dir = this.manifest.dir ?? '';
+    const backupPath =
+      dir === ''
+        ? 'progressBarMemory.backup-1.json'
+        : `${dir}/progressBarMemory.backup-1.json`;
+    let backupContent: string;
+    try {
+      if (!(await this.app.vault.adapter.exists(backupPath))) {
+        new Notice('No progress memory backup found yet');
+        return;
+      }
+      backupContent = await this.app.vault.adapter.read(backupPath);
+    } catch (error) {
+      console.error('[progress-bar-plugin] Backup read failed:', error);
+      new Notice('Could not read the backup file (see console)');
+      return;
+    }
+    const notice = new Notice(
+      'Restore progressBarMemory.backup-1.json over current progress memory?',
+      0
+    );
+    const restoreButton = document.createElement('button');
+    restoreButton.textContent = 'Restore backup';
+    restoreButton.addEventListener('click', () => {
+      void (async () => {
+        try {
+          await this.app.vault.adapter.write(
+            memoryFilePath(dir),
+            backupContent
+          );
+          new Notice('Progress memory restored from backup-1');
+          void this.updateStatusBar();
+        } catch (error) {
+          console.error('[progress-bar-plugin] Backup restore failed:', error);
+          new Notice('Backup restore failed (see console)');
+        }
+        notice.hide();
+      })();
+    });
+    notice.noticeEl.appendChild(restoreButton);
   }
 
   /** Write Markdown + HTML history exports summarizing every bar. */
@@ -489,12 +583,18 @@ export default class ProgressBarsPlugin
           entry.graceDays ?? this.settings.graceDays,
           entry.cadence === 'weekly' ? 7 : 1,
           entry.invert ?? false,
-          entry.total
+          entry.total,
+          parseVacationRanges(this.settings.vacationRanges)
         );
         const last7: string[] = [];
+        const stepDays = entry.cadence === 'weekly' ? 7 : 1;
+        const anchor = new Date();
+        if (stepDays === 7) {
+          anchor.setDate(anchor.getDate() - ((anchor.getDay() + 6) % 7));
+        }
         for (let offset = 6; offset >= 0; offset--) {
-          const d = new Date();
-          d.setDate(d.getDate() - offset);
+          const d = new Date(anchor);
+          d.setDate(d.getDate() - offset * stepDays);
           last7.push(`${history[todayISO(d)] ?? '·'}`);
         }
         const todayKey = entry.cadence === 'weekly' ? weekKeyOf(today) : today;
@@ -508,9 +608,16 @@ export default class ProgressBarsPlugin
         let previousTime = Number.NaN;
         for (const day of Object.keys(history).sort()) {
           const value = history[day] ?? 0;
-          if (value > 0) {
+          // Inverted goals: a day counts when budget was consumed
+          // (value < total) and "best" means most consumed (G4).
+          const active = entry.invert
+            ? value >= 0 &&
+              (entry.total !== undefined ? value < entry.total : value === 0)
+            : value > 0;
+          if (active) {
             activeDays += 1;
-            if (value > bestDay) bestDay = value;
+            const consumed = entry.invert ? (entry.total ?? 0) - value : value;
+            if (consumed > bestDay) bestDay = consumed;
             const time = Date.parse(`${day}T00:00:00`);
             const stepMs =
               (entry.cadence === 'weekly' ? 7 : 1) * 24 * 60 * 60 * 1000;
@@ -595,6 +702,25 @@ export default class ProgressBarsPlugin
         '</body></html>',
       ].join('\n');
       await this.app.vault.adapter.write('Progress History Export.html', html);
+      const pdfLines = [
+        'Progress History Export',
+        `Exported ${today} - Perfect day today: ${perfectToday ? 'yes' : 'no'}`,
+        '',
+        ...rows.map(
+          (r) =>
+            `${r.key} | today ${r.todayValue} | streak ${r.streak} | last7 ${r.last7}`
+        ),
+        '',
+        'Year summary (active days / best day / best streak):',
+        ...rows.map(
+          (r) => `${r.key} | ${r.activeDays} | ${r.bestDay} | ${r.bestStreak}`
+        ),
+      ];
+      // ASCII-only PDF payload: safe through the text vault adapter.
+      await this.app.vault.adapter.write(
+        'Progress History Export.pdf',
+        buildPdf(pdfLines)
+      );
       // Machine-readable snapshot for home-screen widgets/scripts:
       // rewritten on every export with the generation date attached
       // so consumers can label stale files instead of trusting them.

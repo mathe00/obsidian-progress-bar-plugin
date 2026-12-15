@@ -143,6 +143,7 @@ describe('ProgressBar', () => {
       cadence: 'daily',
       invert: false,
       sourceMode: 'manual',
+      name: 'Water',
     });
   });
 

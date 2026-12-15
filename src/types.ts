@@ -94,6 +94,11 @@ export interface PluginSettings {
   historyView: HistoryView;
   /** Default grace days tolerated inside a streak (0 = strict). */
   graceDays: number;
+  /**
+   * Global vacation windows (raw "YYYY-MM-DD:YYYY-MM-DD,..." ranges):
+   * those days are streak-neutral for every bar (Agenda Tasks pattern).
+   */
+  vacationRanges: string;
 }
 
 /** Factory returning fresh defaults so callers never share mutable state. */
@@ -110,6 +115,7 @@ export function createDefaultSettings(): PluginSettings {
     enableResetOnRightClick: true,
     historyView: 'none',
     graceDays: 0,
+    vacationRanges: '',
   };
 }
 
@@ -245,6 +251,8 @@ export interface MemoryEntry {
   invert?: boolean;
   /** Per-bar source snapshot (external writers refuse derived bars). */
   sourceMode?: BarSourceMode;
+  /** Bar name snapshot (exact sentence/MCP name resolution). */
+  name?: string;
 }
 
 /** Shape of `progressBarMemory.json`: keyed by `<notePath>-<barName>`. */
@@ -333,5 +341,6 @@ export function normalizePluginSettings(saved: unknown): PluginSettings {
       graceCandidate >= 0
         ? Math.floor(graceCandidate)
         : defaults.graceDays,
+    vacationRanges: stringOr('vacationRanges', defaults.vacationRanges),
   };
 }

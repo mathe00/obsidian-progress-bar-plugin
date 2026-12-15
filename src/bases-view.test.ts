@@ -3,7 +3,11 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { basesRowPercent, renderBasesRows } from './bases-view';
+import {
+  basesRowPercent,
+  renderBasesGroups,
+  renderBasesRows,
+} from './bases-view';
 
 describe('renderBasesRows', () => {
   it('renders one labelled bar per row with clamped percent', () => {
@@ -16,11 +20,23 @@ describe('renderBasesRows', () => {
     const bars = container.querySelectorAll('[role="progressbar"]');
     expect(bars).toHaveLength(3);
     expect(bars[0]?.getAttribute('aria-valuenow')).toBe('3');
-    expect(bars[1]?.getAttribute('aria-valuenow')).toBe('15');
+    // Over-total done is clamped for ARIA (label still shows raw 15/10).
+    expect(bars[1]?.getAttribute('aria-valuenow')).toBe('10');
     expect(container.textContent).toContain('Alpha · 3/10 (30%)');
     expect(container.textContent).toContain('Gamma · 0/0 (0%)');
     expect(basesRowPercent(5, 0)).toBe(0);
     expect(basesRowPercent(150, 100)).toBe(100);
+  });
+
+  it('renders grouped sections with headings', () => {
+    const container = document.createElement('div');
+    renderBasesGroups(container, [
+      { title: 'Active', rows: [{ name: 'Alpha', done: 1, total: 2 }] },
+      { title: 'Done', rows: [{ name: 'Beta', done: 5, total: 5 }] },
+    ]);
+    expect(container.textContent).toContain('Active');
+    expect(container.textContent).toContain('Done');
+    expect(container.querySelectorAll('[role="progressbar"]')).toHaveLength(2);
   });
 
   it('renders an empty state for zero rows', () => {

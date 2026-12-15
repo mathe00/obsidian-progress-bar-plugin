@@ -118,23 +118,52 @@ export function applyLegendTemplate(
  * - surrounding quotes are stripped from values.
  */
 export function parseBarSource(source: string): Record<string, string> {
-  const params = source.split(/[\n,]+/);
-  const result: Record<string, string> = {};
+  // Split on commas/newlines OUTSIDE quotes, so a quoted legend may
+  // contain commas (`legend: "Water, daily"` stays intact). Quote
+  // characters are kept here and stripped per-value below.
+  const fragments: string[] = [];
+  let current = '';
+  let quote: string | null = null;
+  for (const ch of source) {
+    if (quote !== null) {
+      current += ch;
+      if (ch === quote) {
+        quote = null;
+      }
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+    } else if (ch === ',' || ch === '\n') {
+      fragments.push(current);
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  fragments.push(current);
 
-  for (const param of params) {
+  const result: Record<string, string> = {};
+  let previousKey: string | undefined;
+  for (const param of fragments) {
     const trimmedParam = param.trim();
     if (trimmedParam === '') {
       continue;
     }
     const separatorIndex = trimmedParam.indexOf(':');
-    // A line without ":" carries no usable key/value pair - skip it silently.
+    // A fragment without ":" is normally skipped silently — except
+    // valueMap continuations (`ok=2` fragments of a comma list),
+    // which belong to the previous valueMap value (dialectic R3 B).
     if (separatorIndex === -1) {
+      if (previousKey === 'valueMap') {
+        result['valueMap'] = `${result['valueMap'] ?? ''},${trimmedParam}`;
+      }
       continue;
     }
     const key = trimmedParam.slice(0, separatorIndex).trim();
     const value = stripQuotes(trimmedParam.slice(separatorIndex + 1));
     if (key !== '') {
       result[key] = value;
+      previousKey = key;
     }
   }
 
@@ -418,6 +447,20 @@ export function resolveBarOptions(
     }
   }
 
+  const boolOr = (key: string): boolean => {
+    const candidate = raw[key];
+    if (candidate === undefined || candidate === 'false') {
+      return false;
+    }
+    if (candidate === 'true') {
+      return true;
+    }
+    warnings.push(`invalid ${key} "${candidate}" (expected true or false)`);
+    return false;
+  };
+  const invert = boolOr('invert');
+  const minimum = boolOr('minimum');
+
   const customStart = dateOr('start');
   const customEnd = dateOr('end');
   if (
@@ -460,12 +503,12 @@ export function resolveBarOptions(
     colorDark: darkColorOr('colorDark'),
     backgroundColorDark: darkColorOr('backgroundColorDark'),
     cadence,
-    invert: raw['invert'] === 'true',
+    invert,
     targetNote: raw['targetNote'] ?? '',
     writeProgressTo: raw['writeTo'] ?? '',
     doneChars: raw['doneChars'] ?? 'xX',
     valueMapRaw: raw['valueMap'] ?? '',
-    minimum: raw['minimum'] === 'true',
+    minimum,
     warnings,
   };
 }
@@ -600,6 +643,37 @@ export function recordHistoryValue(
  * latest recorded day within grace) with value > 0, tolerating up to
  * `graceDays` missing/zero days in total (forgiveness semantics).
  */
+export interface VacationRange {
+  start: string;
+  end: string;
+}
+
+/** Parse "YYYY-MM-DD:YYYY-MM-DD,..." vacation windows (invalid ignored). */
+export function parseVacationRanges(raw: string): VacationRange[] {
+  const ranges: VacationRange[] = [];
+  for (const part of raw.split(',')) {
+    const match = /^\s*(\d{4}-\d{2}-\d{2})\s*:\s*(\d{4}-\d{2}-\d{2})\s*$/.exec(
+      part
+    );
+    if (
+      match?.[1] !== undefined &&
+      match[2] !== undefined &&
+      match[1] <= match[2]
+    ) {
+      ranges.push({ start: match[1], end: match[2] });
+    }
+  }
+  return ranges;
+}
+
+/** True when `dateISO` falls inside any vacation window (inclusive). */
+export function isVacationDay(
+  dateISO: string,
+  ranges: readonly VacationRange[]
+): boolean {
+  return ranges.some((r) => dateISO >= r.start && dateISO <= r.end);
+}
+
 export function streakWithGrace(
   history: Record<string, number>,
   todayISOValue: string,
@@ -608,7 +682,9 @@ export function streakWithGrace(
   stepDays = 1,
   /** Inverted goals: a day counts when value < total (progress made). */
   invert = false,
-  total?: number
+  total?: number,
+  /** Global vacation windows: those days are neutral (skip, no grace spent). */
+  vacations: readonly VacationRange[] = []
 ): number {
   const [y, m, d] = todayISOValue.split('-').map(Number);
   if (y === undefined || m === undefined || d === undefined) {
@@ -628,8 +704,8 @@ export function streakWithGrace(
           ? value < total
           : value === 0
         : value > 0);
-    if (value === -1) {
-      // Paused day: neither counts nor consumes grace.
+    if (value === -1 || isVacationDay(key, vacations)) {
+      // Paused/vacation day: neither counts nor consumes grace.
     } else if (active) {
       streak += 1;
     } else if (i === 0) {
@@ -885,6 +961,71 @@ export function dailyNeeded(
 }
 
 /** Parse `valueMap: ⭐=1,ok=2,great=3` into a lookup map. */
+/**
+ * Build a minimal valid PDF (one Helvetica stream per page, ASCII
+ * text) from plain lines — a printable export without a dependency.
+ * Non-ASCII is replaced with '?'.
+ */
+export function buildPdf(lines: readonly string[]): string {
+  const escapePdfText = (s: string): string =>
+    s
+      .replace(/[^\x20-\x7E]/g, '?')
+      .replace(/\\/g, '\\\\')
+      .replace(/\(/g, '\\(')
+      .replace(/\)/g, '\\)');
+  const perPage = 45;
+  const pageChunks: string[][] = [];
+  for (let i = 0; i < lines.length; i += perPage) {
+    pageChunks.push(lines.slice(i, i + perPage));
+  }
+  if (pageChunks.length === 0) {
+    pageChunks.push([]);
+  }
+  const objects: string[] = [];
+  const addObject = (body: string): number => {
+    objects.push(body);
+    return objects.length;
+  };
+  const fontId = addObject(
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'
+  );
+  const contentIds: number[] = [];
+  for (const chunk of pageChunks) {
+    const streamLines = ['BT', '/F1 11 Tf', '50 800 Td', '0 -14 Td'];
+    for (const line of chunk) {
+      streamLines.push(`(${escapePdfText(line)}) Tj`, '0 -14 Td');
+    }
+    streamLines.push('ET');
+    const stream = streamLines.join('\n');
+    contentIds.push(
+      addObject(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`)
+    );
+  }
+  const pagesId = addObject('');
+  const catalogId = addObject('');
+  const pageIds = pageChunks.map((_, i) =>
+    addObject(
+      `<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 612 842] /Contents ${contentIds[i]} 0 R /Resources << /Font << /F1 ${fontId} 0 R >> >> >>`
+    )
+  );
+  objects[pagesId - 1] =
+    `<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(' ')}] /Count ${pageIds.length} >>`;
+  objects[catalogId - 1] = `<< /Type /Catalog /Pages ${pagesId} 0 R >>`;
+  let pdf = '%PDF-1.4\n';
+  const offsets: number[] = [];
+  objects.forEach((body, i) => {
+    offsets.push(pdf.length);
+    pdf += `${i + 1} 0 obj\n${body}\nendobj\n`;
+  });
+  const xrefStart = pdf.length;
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const offset of offsets) {
+    pdf += `${String(offset).padStart(10, '0')} 00000 n \n`;
+  }
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root ${catalogId} 0 R >>\nstartxref\n${xrefStart}\n%%EOF\n`;
+  return pdf;
+}
+
 export function parseValueMap(raw: string): Map<string, number> {
   const map = new Map<string, number>();
   for (const part of raw.split(',')) {

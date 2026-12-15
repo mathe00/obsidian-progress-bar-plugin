@@ -46,7 +46,11 @@ export function renderBasesRows(
     track.setAttribute('role', 'progressbar');
     track.setAttribute('aria-valuemin', '0');
     track.setAttribute('aria-valuemax', `${row.total}`);
-    track.setAttribute('aria-valuenow', `${Math.round(row.done)}`);
+    // aria-valuenow must stay within [min,max] even for over-total data.
+    track.setAttribute(
+      'aria-valuenow',
+      `${Math.min(Math.max(Math.round(row.done), 0), Math.max(row.total, 0))}`
+    );
     track.setAttribute('aria-label', label.textContent);
     track.style.height = '10px';
     track.style.borderRadius = '5px';
@@ -59,6 +63,25 @@ export function renderBasesRows(
     track.appendChild(fill);
     line.append(label, track);
     containerEl.appendChild(line);
+  }
+}
+
+/** Render grouped sections (Bases groupBy): heading + rows per group. */
+export function renderBasesGroups(
+  containerEl: HTMLElement,
+  groups: readonly { title: string; rows: readonly BasesBarRow[] }[]
+): void {
+  containerEl.replaceChildren();
+  for (const group of groups) {
+    const section = document.createElement('div');
+    const heading = document.createElement('div');
+    heading.textContent = group.title;
+    heading.style.fontWeight = '600';
+    section.appendChild(heading);
+    const body = document.createElement('div');
+    renderBasesRows(body, group.rows);
+    section.appendChild(body);
+    containerEl.appendChild(section);
   }
 }
 
@@ -105,7 +128,13 @@ export class ProgressBasesView extends BasesView {
   private renderNow(): void {
     const doneId = this.config.getAsPropertyId('doneProperty');
     const totalId = this.config.getAsPropertyId('totalProperty');
-    const rows: BasesBarRow[] = this.data.data.map((entry) => {
+    if (doneId === null) {
+      // Unconfigured: prompt instead of confidently rendering 0/100 rows.
+      this.lastSignature = 'unconfigured';
+      renderBasesRows(this.containerEl, []);
+      return;
+    }
+    const toRow = (entry: BasesEntry): BasesBarRow => {
       const doneRaw = numericValue(entry, doneId);
       const totalRaw = numericValue(entry, totalId);
       return {
@@ -113,12 +142,33 @@ export class ProgressBasesView extends BasesView {
         done: Number.isFinite(doneRaw) ? doneRaw : 0,
         total: Number.isFinite(totalRaw) && totalRaw > 0 ? totalRaw : 100,
       };
-    });
-    const signature = JSON.stringify(rows);
+    };
+    const groups = this.data.groupedData;
+    const hasGroups = groups.some(
+      (g) => g.key !== null && g.key !== undefined && g.key.toString() !== ''
+    );
+    const signature = JSON.stringify(
+      hasGroups
+        ? groups.map((g) => ({
+            title: g.key?.toString() ?? '',
+            rows: g.entries.map(toRow),
+          }))
+        : this.data.data.map(toRow)
+    );
     if (signature === this.lastSignature) {
       return; // echo suppression: identical data, no repaint storm
     }
     this.lastSignature = signature;
-    renderBasesRows(this.containerEl, rows);
+    if (hasGroups) {
+      renderBasesGroups(
+        this.containerEl,
+        groups.map((g) => ({
+          title: g.key?.toString() ?? 'Ungrouped',
+          rows: g.entries.map(toRow),
+        }))
+      );
+      return;
+    }
+    renderBasesRows(this.containerEl, this.data.data.map(toRow));
   }
 }

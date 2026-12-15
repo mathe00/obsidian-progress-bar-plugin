@@ -75,7 +75,7 @@ Track goals directly where you take notes: this plugin renders every `` ```progr
 | Loud errors, quiet success | Unknown or invalid options render an inline warning naming the problem instead of a dead bar |
 | Three animations | `instant`, `smooth`, or `wave` texture — all disabled under reduced-motion preferences |
 | Derived bars | `source: time` (day/week/month/year/custom), `source: tasks` (checkbox count in the note), or `source: property` (frontmatter value) — read-only projections |
-| History, streaks, backfill | Up to 366 recorded days per bar; heatmap/chart views, `{streak}` with grace days, click any history day to backfill it |
+| History, streaks, backfill | Up to 366 recorded days per bar; heatmap/chart views, `{streak}` with grace days, gear modal backfills any day (including paused days) |
 | Pace tracking | `startDate`/`deadline` window draws an expected-progress marker and `{pace}` legend term |
 | Group blocks | ```` ```progress-bars ```` renders several titled bars in one container, optionally sorted |
 | Dark-theme pairs | `colorDark` / `backgroundColorDark` overrides follow your Obsidian/system theme |
@@ -260,7 +260,7 @@ legend: Energy {current_progress}/{total}
 
 ### History, streaks, and backfill
 
-Every value change is recorded per local day (bar clicks, keyboard steps, resets, derived snapshots).today's value is the live one; past days stay in the record. `historyView: heatmap` draws twelve weeks of day cells, `chart` draws the last fourteen days as bars — both are keyboard-focusable buttons that open a backfill modal for that date. The legend terms `{streak}` (consecutive active days ending today or yesterday, tolerating `graceDays` misses) and `{percent}` work in any legend.
+Every value change is recorded per local day (bar clicks, keyboard steps, resets, derived snapshots). Today's value is the live one; past days stay in the record. `historyView: heatmap` draws twelve weeks of day cells, `chart` draws the last fourteen days as bars — both are display-only views (summarised as one labelled image for assistive tech); backfill any day from the **gear modal**. The legend terms `{streak}` (consecutive active days ending today or yesterday, tolerating `graceDays` misses) and `{percent}` work in any legend.
 
 ### Pace
 
@@ -305,7 +305,7 @@ The **Log progress by sentence** command takes one line — `Water +250`, `Water
 PB_PLUGIN_DIR=/path/to/<vault>/.obsidian/plugins/interactive-progress-bar-plugin bun run mcp
 ```
 
-Tools: `list_bars`, `log_progress` (add/set/done for today), `export_history`. There is deliberately **no delete tool**: an agent connected here can log values but can never erase a bar or its history. The server is a local stdio process you start yourself — no network listener, no OAuth surface to protect.
+Tools: `list_bars`, `log_progress` (add/set/done for today), `export_history`. There is deliberately **no delete tool**: an agent connected here can log values but can never erase a bar or its history. The server is a local stdio process you start yourself — no network listener, no OAuth surface to protect. Set `PB_MCP_TOKEN` on the server to require callers to pass the same `_token`; on an unreadable memory file the server refuses reads and writes instead of reporting an empty vault. Concurrent Obsidian+MCP writes in the same milliseconds can still race — the plugin re-reads inside its write queue and MCP verifies after writing, so sequential use is safe.
 
 ### Export
 
