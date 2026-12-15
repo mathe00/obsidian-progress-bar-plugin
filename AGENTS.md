@@ -78,6 +78,10 @@ Design rules:
  *mature* release instead of bypassing the cooldown.
 - `main.js`, `styles.css` and `progressBarMemory.json` are generated/runtime
   files: git-ignored, never edit them by hand. Edit `src/**` and rebuild.
-- Releasing: bump with `bun version patch|minor|major` (runs
-  `version-bump.mjs`, syncing `manifest.json` + `versions.json`), then push a
-  matching tag; CI/release notes attach the built files.
+- Releasing: bump with `bun pm version patch|minor|major
+  --no-git-tag-version` (bumps `package.json`, then runs the `version`
+  script: `version-bump.mjs` syncs `manifest.json` + `versions.json`).
+  Commit the three version files, tag the bare version (no `v` prefix —
+  Obsidian matches the release tag to `manifest.json` exactly), push
+  branch and tag, and attach `main.js`/`manifest.json`/`styles.css` to a
+  GitHub release. Plain `bun version` only runs the script; it never bumps.
