@@ -487,20 +487,23 @@ export class ProgressBar extends MarkdownRenderChild {
     }
     const clamped = clampToTotal(derived, this.effectiveTotal);
     // Snapshot today's derived value so streaks/history stay truthful
-    // across renders without any user interaction.
-    void this.host.memory
-      .recordProgress(this.memoryKey, this.persistDate, clamped, {
-        graceDays: options.graceDays,
-        total: this.effectiveTotal,
-        cadence: options.cadence,
-        invert: options.invert,
-        sourceMode: options.sourceMode,
-        name: options.name,
-        initial: options.initialProgress,
-        lifeFrom: options.lifeFrom,
-        lifeTo: options.lifeTo,
-      })
-      .catch(() => undefined);
+    // across renders — but skip the write entirely when unchanged:
+    // metadata-refresh storms must not rotate backups per event.
+    if (this.history[this.persistDate] !== clamped) {
+      void this.host.memory
+        .recordProgress(this.memoryKey, this.persistDate, clamped, {
+          graceDays: options.graceDays,
+          total: this.effectiveTotal,
+          cadence: options.cadence,
+          invert: options.invert,
+          sourceMode: options.sourceMode,
+          name: options.name,
+          initial: options.initialProgress,
+          lifeFrom: options.lifeFrom,
+          lifeTo: options.lifeTo,
+        })
+        .catch(() => undefined);
+    }
     this.history = recordHistoryValue(this.history, this.persistDate, clamped);
     return clamped;
   }
