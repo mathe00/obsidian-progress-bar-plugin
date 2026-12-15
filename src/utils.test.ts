@@ -253,6 +253,15 @@ describe('resolveBarOptions', () => {
     expect(ok.color).toBe('#00ff00');
   });
 
+  it('warns on a non-numeric initialProgress and falls back to 0', () => {
+    const options = resolveBarOptions(
+      'name: X\ninitialProgress: soon',
+      settings
+    );
+    expect(options.warnings).toContain('invalid initialProgress "soon"');
+    expect(options.initialProgress).toBe(0);
+  });
+
   it('keeps the unnamed fallback stable across cosmetic edits', () => {
     const a = resolveBarOptions(
       'total: 100\nincrement: 10\nlegend: Hi {current_progress}',
@@ -326,6 +335,17 @@ describe('timeFraction', () => {
     expect(timeFraction('week', thursdayNoon)).toBeCloseTo(3.5 / 7, 5);
   });
 
+  it('computes month and year fractions', () => {
+    // Jan 15 noon is halfway (to the day) through a 31-day January.
+    expect(timeFraction('month', new Date(2026, 0, 15, 12, 0, 0))).toBeCloseTo(
+      14.5 / 31,
+      5
+    );
+    const yearFraction = timeFraction('year', new Date(2026, 6, 2, 12, 0, 0));
+    expect(yearFraction).toBeGreaterThan(0.49);
+    expect(yearFraction).toBeLessThan(0.51);
+  });
+
   it('computes custom window fractions and clamps', () => {
     const mid = new Date(2026, 0, 15, 12, 0, 0);
     expect(timeFraction('custom', mid, '2026-01-15', '2026-01-16')).toBeCloseTo(
@@ -384,6 +404,7 @@ describe('history, streaks and pace', () => {
     expect(streakWithGrace(history, '2026-01-16', 0)).toBe(3);
     expect(streakWithGrace(history, '2026-01-18', 0)).toBe(0);
     expect(streakWithGrace({}, '2026-01-15', 2)).toBe(0);
+    expect(streakWithGrace(history, '', 0)).toBe(0);
   });
 
   it('tolerates grace days inside a streak', () => {
@@ -425,6 +446,15 @@ describe('parseBarGroup and buildBarBlock', () => {
     expect(group.title).toBe('Sprint');
     expect(group.sort).toBe('desc');
     expect(group.bars.map((b) => b.name)).toEqual(['High', 'Low']);
+  });
+
+  it('keeps a bar sharing the title segment as first bar', () => {
+    const group = parseBarGroup(
+      'title: Mixed\nname: First\ntotal: 5\n---\nname: Second\ntotal: 5',
+      settings
+    );
+    expect(group.title).toBe('Mixed');
+    expect(group.bars.map((b) => b.name)).toEqual(['First', 'Second']);
   });
 
   it('treats a first segment without group keys as a bar', () => {

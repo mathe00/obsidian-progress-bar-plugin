@@ -465,6 +465,168 @@ describe('ProgressBar', () => {
     ).toContain(77);
   });
 
+  it('drops transitions and the wave flourish under reduced motion', async () => {
+    const original = window.matchMedia;
+    window.matchMedia = (query: string) => ({
+      matches: query.includes('reduce'),
+      media: query,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      addListener: () => undefined,
+      removeListener: () => undefined,
+      dispatchEvent: () => false,
+      onchange: null,
+    });
+    try {
+      const { host } = createHost();
+      const { containerEl } = await mount(
+        'name: Calm\nanimation: wave\ntotal: 100\nincrement: 10\ninitialProgress: 40',
+        host
+      );
+      const { trackEl, fillEl } = queryFill(containerEl);
+      expect(fillEl.style.transition).toBe('none');
+      trackEl.dispatchEvent(new MouseEvent('click', { button: 0 }));
+      await flush();
+      expect(fillEl.style.width).toBe('50%');
+      expect(fillEl.style.animation).toBe('');
+    } finally {
+      window.matchMedia = original;
+    }
+  });
+
+  it('steps with Enter/Space and clamps ArrowLeft at zero', async () => {
+    const { host } = createHost();
+    const { containerEl } = await mount(
+      'name: Keys2\ntotal: 100\nincrement: 10\ninitialProgress: 20',
+      host
+    );
+    const { trackEl, fillEl } = queryFill(containerEl);
+    trackEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    await flush();
+    expect(fillEl.style.width).toBe('30%');
+    trackEl.dispatchEvent(new KeyboardEvent('keydown', { key: ' ' }));
+    await flush();
+    expect(fillEl.style.width).toBe('40%');
+    trackEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home' }));
+    await flush();
+    expect(fillEl.style.width).toBe('0%');
+    trackEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft' }));
+    await flush();
+    expect(fillEl.style.width).toBe('0%');
+  });
+
+  it('ignores Home reset when the reset toggle is off', async () => {
+    const { host } = createHost({ enableResetOnRightClick: false });
+    const { containerEl } = await mount(
+      'name: Locked2\ntotal: 100\ninitialProgress: 40',
+      host
+    );
+    const { trackEl, fillEl } = queryFill(containerEl);
+    trackEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home' }));
+    await flush();
+    expect(fillEl.style.width).toBe('40%');
+  });
+
+  it('cancels a long-press released early (no reset)', async () => {
+    const { host } = createHost();
+    const { containerEl } = await mount(
+      'name: Quick\ntotal: 100\ninitialProgress: 40',
+      host
+    );
+    const { trackEl, fillEl } = queryFill(containerEl);
+    trackEl.dispatchEvent(new MouseEvent('pointerdown'));
+    await new Promise<void>((resolve) => setTimeout(resolve, 100));
+    trackEl.dispatchEvent(new MouseEvent('pointerup'));
+    await new Promise<void>((resolve) => setTimeout(resolve, 650));
+    await flush();
+    expect(fillEl.style.width).toBe('40%');
+  });
+
+  it('shows no notice when resetting an already-zero bar', async () => {
+    const { host } = createHost();
+    const { containerEl } = await mount(
+      'name: Zero\ntotal: 100\ninitialProgress: 0',
+      host
+    );
+    const { trackEl } = queryFill(containerEl);
+    trackEl.dispatchEvent(new MouseEvent('contextmenu'));
+    await flush();
+    expect(document.querySelector('.notice')).toBeNull();
+  });
+
+  it('restores the previous value when Undo is clicked', async () => {
+    const { host } = createHost();
+    const { containerEl } = await mount(
+      'name: UndoMe\ntotal: 100\ninitialProgress: 40',
+      host
+    );
+    const { trackEl, fillEl } = queryFill(containerEl);
+    trackEl.dispatchEvent(new MouseEvent('contextmenu'));
+    await flush();
+    expect(fillEl.style.width).toBe('0%');
+    const undo = document.querySelector<HTMLElement>('.notice button');
+    expect(undo).not.toBeNull();
+    undo?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await flush();
+    expect(fillEl.style.width).toBe('40%');
+  });
+
+  it('logs (does not throw) when persistence fails', async () => {
+    const { host, adapter } = createHost();
+    adapter.write = () => Promise.reject(new Error('disk full'));
+    const errorSpy = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => undefined);
+    try {
+      const { containerEl } = await mount(
+        'name: Fragile\ntotal: 100\nincrement: 10',
+        host
+      );
+      const { trackEl, fillEl } = queryFill(containerEl);
+      trackEl.dispatchEvent(new MouseEvent('click', { button: 0 }));
+      await flush();
+      await flush();
+      expect(fillEl.style.width).toBe('10%');
+      // The store logs write failures itself (component catch is the
+      // second line of defence for load-side failures).
+      expect(errorSpy).toHaveBeenCalledWith(
+        '[progress-bar-plugin] Failed to write progressBarMemory.json:',
+        expect.any(Error)
+      );
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('updates today progress when backfilling today', async () => {
+    const { host, adapter } = createHost({ withApp: true });
+    const { containerEl } = await mount(
+      'name: TodayFill\ntotal: 100\nhistoryView: chart\ninitialProgress: 10',
+      host
+    );
+    const cells = containerEl.querySelectorAll<HTMLElement>(
+      '[data-history-cell]'
+    );
+    const todayCell = cells[cells.length - 1];
+    todayCell?.dispatchEvent(new MouseEvent('click'));
+    await flush();
+    const numberInput = document.querySelector<HTMLInputElement>(
+      'input[type="number"]'
+    );
+    expect(numberInput).not.toBeNull();
+    if (numberInput) numberInput.value = '66';
+    const saveButton = [...document.querySelectorAll('button')].find(
+      (b) => b.textContent === 'Save'
+    ) as HTMLElement | undefined;
+    saveButton?.dispatchEvent(new MouseEvent('click'));
+    await flush();
+    const saved = JSON.parse(adapter.content ?? '{}') as Record<
+      string,
+      { progress: number }
+    >;
+    expect(saved['notes/today.md-TodayFill']?.progress).toBe(66);
+  });
+
   it('uses dark color overrides when the system prefers dark', async () => {
     const original = window.matchMedia;
     window.matchMedia = (query: string) => ({

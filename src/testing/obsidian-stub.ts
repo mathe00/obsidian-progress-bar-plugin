@@ -29,9 +29,52 @@ type AugmentedElement = HTMLDivElement & {
   empty: () => void;
   createEl: (
     tag: string,
-    opts?: { text?: string; cls?: string; type?: string; value?: string }
+    opts?: { text?: string; cls?: string; type?: string; value?: string },
+    callback?: (el: HTMLElement) => void
   ) => HTMLElement;
 };
+
+/** Attach Obsidian's `empty`/`createEl` DOM extensions to an element. */
+function augmentElement(el: HTMLDivElement): AugmentedElement {
+  const augmented = el as unknown as AugmentedElement;
+  augmented.empty = () => {
+    augmented.replaceChildren();
+  };
+  (
+    augmented as unknown as {
+      createEl: (
+        tag: string,
+        opts?: { text?: string; cls?: string; type?: string; value?: string },
+        callback?: (el: HTMLElement) => void
+      ) => HTMLElement;
+    }
+  ).createEl = (
+    tag: string,
+    opts?: { text?: string; cls?: string; type?: string; value?: string },
+    callback?: (el: HTMLElement) => void
+  ): HTMLElement => {
+    // Children are augmented too: Obsidian code chains ul.createEl('li').
+    const child = augmentElement(document.createElement(tag) as HTMLDivElement);
+    if (opts?.text !== undefined) {
+      child.textContent = opts.text;
+    }
+    if (opts?.cls !== undefined) {
+      child.className = opts.cls;
+    }
+    if (opts?.type !== undefined) {
+      child.setAttribute('type', opts.type);
+    }
+    if (opts?.value !== undefined) {
+      (child as HTMLInputElement).value = opts.value;
+    }
+    augmented.appendChild(child);
+    if (callback !== undefined) {
+      callback(child);
+    }
+    return child;
+  };
+  return augmented;
+}
 
 /**
  * Minimal `Modal` stand-in: a content element pre-augmented with the
@@ -41,38 +84,7 @@ type AugmentedElement = HTMLDivElement & {
 export class Modal {
   readonly contentEl: HTMLDivElement;
   constructor(_app?: unknown) {
-    const el = document.createElement('div') as unknown as AugmentedElement;
-    el.empty = () => {
-      el.replaceChildren();
-    };
-    (
-      el as unknown as {
-        createEl: (
-          tag: string,
-          opts?: { text?: string; cls?: string; type?: string; value?: string }
-        ) => HTMLElement;
-      }
-    ).createEl = (
-      tag: string,
-      opts?: { text?: string; cls?: string; type?: string; value?: string }
-    ): HTMLElement => {
-      const child = document.createElement(tag);
-      if (opts?.text !== undefined) {
-        child.textContent = opts.text;
-      }
-      if (opts?.cls !== undefined) {
-        child.className = opts.cls;
-      }
-      if (opts?.type !== undefined) {
-        child.setAttribute('type', opts.type);
-      }
-      if (opts?.value !== undefined) {
-        (child as HTMLInputElement).value = opts.value;
-      }
-      el.appendChild(child);
-      return child;
-    };
-    this.contentEl = el;
+    this.contentEl = augmentElement(document.createElement('div'));
   }
   open(): void {
     document.body.appendChild(this.contentEl);
@@ -101,5 +113,134 @@ export class MarkdownRenderChild {
     listener: (event: HTMLElementEventMap[K]) => void
   ): void {
     el.addEventListener(type, listener as EventListener);
+  }
+}
+
+/** Minimal `TextComponent` stand-in backed by a real `<input>`. */
+export class TextComponent {
+  readonly inputEl: HTMLInputElement;
+  constructor() {
+    this.inputEl = document.createElement('input');
+    this.inputEl.type = 'text';
+  }
+  setPlaceholder(value: string): this {
+    this.inputEl.placeholder = value;
+    return this;
+  }
+  setValue(value: string): this {
+    this.inputEl.value = value;
+    return this;
+  }
+  onChange(callback: (value: string) => void): this {
+    this.inputEl.addEventListener('input', () => {
+      callback(this.inputEl.value);
+    });
+    return this;
+  }
+}
+
+/** Minimal `DropdownComponent` stand-in backed by a real `<select>`. */
+export class DropdownComponent {
+  readonly selectEl: HTMLSelectElement;
+  constructor() {
+    this.selectEl = document.createElement('select');
+  }
+  addOption(value: string, label: string): this {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = label;
+    this.selectEl.appendChild(option);
+    return this;
+  }
+  setValue(value: string): this {
+    this.selectEl.value = value;
+    return this;
+  }
+  onChange(callback: (value: string) => void): this {
+    this.selectEl.addEventListener('change', () => {
+      callback(this.selectEl.value);
+    });
+    return this;
+  }
+}
+
+/** Minimal `ToggleComponent` stand-in backed by a real checkbox. */
+export class ToggleComponent {
+  readonly inputEl: HTMLInputElement;
+  constructor() {
+    this.inputEl = document.createElement('input');
+    this.inputEl.type = 'checkbox';
+  }
+  setValue(value: boolean): this {
+    this.inputEl.checked = value;
+    return this;
+  }
+  onChange(callback: (value: boolean) => void): this {
+    this.inputEl.addEventListener('change', () => {
+      callback(this.inputEl.checked);
+    });
+    return this;
+  }
+}
+
+/**
+ * Minimal `Setting` stand-in: builds `.setting-item` rows whose name,
+ * description, and real control elements tests can query and drive.
+ */
+export class Setting {
+  readonly settingEl: HTMLDivElement;
+  private readonly controlEl: HTMLDivElement;
+  private readonly infoEl: HTMLDivElement;
+  constructor(parentEl?: HTMLElement) {
+    this.settingEl = document.createElement('div');
+    this.settingEl.className = 'setting-item';
+    this.infoEl = document.createElement('div');
+    this.controlEl = document.createElement('div');
+    this.controlEl.className = 'setting-item-control';
+    this.settingEl.append(this.infoEl, this.controlEl);
+    parentEl?.appendChild(this.settingEl);
+  }
+  setName(name: string): this {
+    const el = document.createElement('div');
+    el.className = 'setting-item-name';
+    el.textContent = name;
+    this.infoEl.appendChild(el);
+    return this;
+  }
+  setDesc(desc: string): this {
+    const el = document.createElement('div');
+    el.className = 'setting-item-desc';
+    el.textContent = desc;
+    this.infoEl.appendChild(el);
+    return this;
+  }
+  addText(callback: (text: TextComponent) => void): this {
+    const component = new TextComponent();
+    this.controlEl.appendChild(component.inputEl);
+    callback(component);
+    return this;
+  }
+  addDropdown(callback: (dropdown: DropdownComponent) => void): this {
+    const component = new DropdownComponent();
+    this.controlEl.appendChild(component.selectEl);
+    callback(component);
+    return this;
+  }
+  addToggle(callback: (toggle: ToggleComponent) => void): this {
+    const component = new ToggleComponent();
+    this.controlEl.appendChild(component.inputEl);
+    callback(component);
+    return this;
+  }
+}
+
+/** Minimal `PluginSettingTab` stand-in with an augmented container. */
+export class PluginSettingTab {
+  readonly containerEl: HTMLDivElement;
+  constructor(_app?: unknown, _plugin?: unknown) {
+    this.containerEl = augmentElement(document.createElement('div'));
+  }
+  display(): void {
+    // Overridden by the plugin settings tab.
   }
 }

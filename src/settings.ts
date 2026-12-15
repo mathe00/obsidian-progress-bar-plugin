@@ -16,7 +16,7 @@ import {
   isAnimationMode,
   isHistoryView,
 } from './types';
-import { parseIntSafe } from './utils';
+import { isValidCssColor, parseIntSafe } from './utils';
 // Type-only: avoids a runtime circular dependency with the entry point.
 import type ProgressBarsPlugin from './main';
 
@@ -44,14 +44,24 @@ const HISTORY_VIEW_LABELS: Record<HistoryView, string> = {
 function isCssColor(value: string): boolean {
   const v = value.trim();
   if (v === '') return false;
+  // Pure forms first (deterministic in every DOM implementation —
+  // happy-dom's CSS.supports accepts unknown bare idents such as
+  // "notacolor", Chromium correctly rejects them; never rely on it
+  // for plain identifiers).
+  if (isValidCssColor(v)) {
+    return true;
+  }
+  if (/^[a-z-]+$/i.test(v)) {
+    return false; // bare identifier that is not a known color keyword
+  }
   try {
     if (typeof CSS !== 'undefined' && typeof CSS.supports === 'function') {
       return CSS.supports('color', v);
     }
   } catch {
-    // Fall through to the hex check below.
+    return false;
   }
-  return /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(v);
+  return false;
 }
 
 function isCssDuration(value: string): boolean {

@@ -200,6 +200,11 @@ const NAMED_CSS_COLORS: ReadonlySet<string> = new Set([
   'indigo',
   'transparent',
   'currentcolor',
+  'inherit',
+  'initial',
+  'unset',
+  'revert',
+  'revert-layer',
 ]);
 
 export function isValidCssColor(value: string): boolean {
